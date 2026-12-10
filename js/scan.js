@@ -183,3 +183,22 @@ export function parseReadings(textA, textB = '') {
   const B = textB ? parseScreenText(textB) : { items: [] };
   return { ...A, accountHint: A.accountHint || B.accountHint, items: mergeReadings(A.items, B.items) };
 }
+
+// ---------------- Atajos de iOS: líneas "FIN|tipo|monto|descripcion|cuenta|fecha" ----------------
+export const isQuick = (text) => /^\s*FIN\s*\|/im.test(text);
+/** Una línea por movimiento. tipo: gasto/egreso/g o ingreso/i. fecha opcional "yyyy-MM-dd HH:mm" (hora local). Devuelve {groups:[{hint, items}]}. */
+export function parseQuick(text) {
+  const by = new Map();
+  for (const raw of text.split(/\r?\n/)) {
+    if (!/^\s*FIN\s*\|/i.test(raw)) continue;
+    const f = raw.trim().split('|').map((x) => x.trim());
+    const [, tipo = '', monto = '', desc = '', cuenta = '', fecha = ''] = f;
+    const amount = parseMoney(monto); if (!(amount > 0)) continue;
+    const income = /^(i|ingreso|cobro)/i.test(tipo);
+    const ts = parseDateAny(fecha) || new Date().toISOString();
+    const item = { amount, sign: income ? '+' : '-', title: desc, sub: '', description: desc || (income ? 'Ingreso' : 'Gasto'), ts, method: 'Otro', counterparty: '', receipt: false, externalId: null, type: income ? 'income' : 'expense', quick: true };
+    classify(item); item.description = item.description || desc;
+    if (!by.has(cuenta)) by.set(cuenta, []); by.get(cuenta).push(item);
+  }
+  return { groups: [...by].map(([hint, items]) => ({ hint, items })) };
+}

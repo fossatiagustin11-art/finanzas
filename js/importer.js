@@ -144,7 +144,7 @@ async function save() {
   for (const g of groups) for (const c of g.items) {
     if (!c.include) continue;
     const it = c.item, now = new Date().toISOString();
-    const base = { id: DB.uid(), amount: it.amount, ts: it.ts, description: it.description, method: it.method || 'Otro', source: it.csv ? 'csv' : 'scan', externalId: it.externalId || null, createdAt: now };
+    const base = { id: DB.uid(), amount: it.amount, ts: it.ts, description: it.description, method: it.method && it.method !== 'Otro' ? it.method : (ctx.state.accounts.find((a) => a.id === g.accountId)?.type === 'cash' ? 'Efectivo' : 'Otro'), source: it.quick ? 'shortcut' : it.csv ? 'csv' : 'scan', externalId: it.externalId || null, createdAt: now };
     let tx;
     if (it.type === 'transfer') {
       const out = it.sign === '+';
@@ -160,16 +160,32 @@ async function save() {
   location.hash = review ? '#/movimientos?f=review' : '#/';
 }
 
+function ingestText(name, text) {
+  if (S.isQuick(text)) { for (const g of S.parseQuick(text).groups) addGroup(`${name}${g.hint ? ' · ' + g.hint : ''}`, { items: g.items, accountHint: g.hint }); return null; }
+  const first = text.split('\n')[0] || '';
+  if (/\d{2}\/\d{2}\/\d{2,4}/.test(text) && /\$/.test(text) && first.split(/[;,\t]/).length < 3) { addGroup(name, S.parseReadings(text)); return null; }
+  const r = S.parseCSV(text);
+  if (r.error) return `${name}: ${r.error} Columnas que vi: ${(r.headers || []).join(' | ')}. Mandame una muestra y lo adapto.`;
+  r.items.forEach((i) => (i.csv = true)); addGroup(name, { items: r.items, accountHint: '' }); return null;
+}
+
+export function pegar() {
+  const { view } = ctx; groups = [];
+  view.innerHTML = `<h1>Pegar movimiento</h1><div class="card"><p style="margin-top:0">Pegá acá lo que copió tu <b>Atajo de iOS</b> (líneas que empiezan con <code>FIN|</code>) o el texto de un comprobante.</p>
+  <button id="clip" style="width:100%">📋 Leer del portapapeles</button>
+  <label>…o pegalo a mano</label><textarea id="txt" rows="5" style="width:100%;font:inherit;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px" placeholder="FIN|gasto|1500|Kiosco|Efectivo|2026-12-10 14:30"></textarea>
+  <button class="sec" id="go" style="width:100%;margin-top:10px">Procesar</button><p id="status" class="muted"></p></div>`;
+  const proc = (t) => { const err = ingestText('Pegado', t); if (err) $('#status').textContent = err; else if (!groups.length || !groups.some((g) => g.items.length)) { groups = []; $('#status').textContent = 'No encontré movimientos en ese texto.'; } else escanear(); };
+  $('#go').onclick = () => proc($('#txt').value);
+  $('#clip').onclick = async () => { try { const t = await navigator.clipboard.readText(); $('#txt').value = t; if (t.trim()) proc(t); else $('#status').textContent = 'El portapapeles está vacío.'; } catch { $('#status').textContent = 'iOS no me dejó leer el portapapeles. Mantené apretado en el cuadro de abajo y tocá Pegar.'; } };
+}
+
 async function run(files) {
   if (busy || !files.length) return; busy = true;
   const st = $('#status'), say = (t) => { if ($('#status')) $('#status').textContent = t; };
   try {
     const imgs = files.filter((f) => f.type.startsWith('image/')), csvs = files.filter((f) => !f.type.startsWith('image/'));
-    for (const f of csvs) {
-      const r = S.parseCSV(await f.text());
-      if (r.error) { say(`${f.name}: ${r.error} Columnas que vi: ${r.headers.join(' | ')}. Mandame una muestra y lo adapto.`); busy = false; if (!imgs.length) return; continue; }
-      r.items.forEach((i) => (i.csv = true)); addGroup(f.name, { items: r.items, accountHint: '' });
-    }
+    for (const f of csvs) { const err = ingestText(f.name, await f.text()); if (err) { say(err); if (!imgs.length && !groups.length) { busy = false; return; } } }
     if (imgs.length) for (const r of await readImages(imgs, say)) addGroup(r.name, r.parsed);
     if (!groups.length) { say('No pude leer movimientos.'); return; }
     escanear();

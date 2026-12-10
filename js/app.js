@@ -63,6 +63,7 @@ function home() {
 
   let h = `<h1>Hola 👋</h1>
   <div class="card hero"><small>Dinero total disponible</small><div class="big" id="total">${money(total)}</div><small>${invested ? `Más ${money(invested)} invertidos · ` : ''}${monthLabel(ym)}</small></div>`;
+  h += `<div style="display:flex;gap:10px;margin:12px 0"><button class="sec" style="flex:1" data-go="#/pegar">📋 Pegar del Atajo</button><button class="sec" style="flex:1" data-go="#/escanear">📷 Escanear</button></div>`;
   urgent.slice(0, 3).forEach((d) => { h += `<div class="banner alert"><span>⏰ ${d.overdue ? 'Atrasado' : d.inDays === 0 ? 'Vence hoy' : `Vence en ${d.inDays} d`}: ${esc(d.name)} · ${money(d.amount)}</span><button class="sm" data-go="#/deuda?id=${d.debtId}">Ver</button></div>`; });
   if (review) h += `<div class="banner"><span>❓ ${review} movimiento${review > 1 ? 's' : ''} sin categoría clara</span><button class="sm" data-go="#/movimientos?f=review">Revisar</button></div>`;
   pairs.slice(0, 2).forEach(([o, i]) => {
@@ -128,7 +129,7 @@ function form(params) {
   const catOpts = (sel) => E.CATEGORIES.filter((c) => c.kind === (type === 'income' ? 'income' : 'expense')).map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.icon} ${c.name}</option>`).join('');
   const accOpts = (sel) => state.accounts.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   view.innerHTML = `<h1>${editing ? 'Editar movimiento' : 'Nuevo movimiento'}</h1>
-  ${editing ? '' : '<a class="btn" href="#/escanear" style="display:block;text-align:center;text-decoration:none;margin-bottom:14px">📷 Escanear comprobante o importar CSV</a>'}
+  ${editing ? '' : '<div style="display:flex;gap:10px;margin-bottom:14px"><a class="btn" href="#/escanear" style="flex:1;text-align:center;text-decoration:none">📷 Escanear / CSV</a><a class="btn sec" href="#/pegar" style="flex:1;text-align:center;text-decoration:none">📋 Pegar</a></div>'}
   <form id="f"><div class="seg" id="seg"><button type="button" data-t="expense">Gasto</button><button type="button" data-t="income">Ingreso</button><button type="button" data-t="transfer">Transferencia</button></div>
   <input class="amount" id="amount" inputmode="decimal" placeholder="$ 0" autocomplete="off" required value="${editing ? (t.amount / 100).toString().replace('.', ',') : ''}">
   <label>Descripción</label><input id="desc" placeholder="Ej: YPF, Carrefour, sueldo…" value="${esc(t.description || '')}" autocomplete="off">
@@ -241,7 +242,7 @@ async function route() {
   const [path, q] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(q || '');
   const R = { '/': ['home', home], '/movimientos': ['movimientos', movimientos], '/nuevo': ['nuevo', form], '/deudas': ['deudas', M.deudas], '/deuda': ['deudas', M.deuda], '/deuda-form': ['deudas', M.deudaForm],
-    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos], '/escanear': ['nuevo', I.escanear] };
+    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos], '/escanear': ['nuevo', I.escanear], '/pegar': ['nuevo', I.pegar] };
   const [tab, fn] = R[path] || R['/'];
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   fn(params);
