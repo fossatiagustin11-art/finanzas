@@ -3,6 +3,7 @@ import * as DB from './db.js';
 import * as E from './engine.js';
 import * as S from './scan.js';
 import { money, esc } from './format.js';
+import { VERSION } from './version.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 let ctx, groups = [], balances = [], busy = false;
@@ -55,7 +56,7 @@ async function readImages(files, onStatus) {
         await worker.setParameters({ tessedit_pageseg_mode: T.PSM.AUTO });
         try { text += '\n' + (await worker.recognize(await inverted(img))).data.text; } catch { /* sigue con lo leído */ }
       }
-      out.push({ name: files[i].name, parsed, text });
+      out.push({ name: files[i].name, parsed, text, raw: a + (b && b !== a ? '\n--- 2ª lectura ---\n' + b : '') });
     }
   } finally { await worker.terminate(); }
   return out;
@@ -113,7 +114,8 @@ export function escanear() {
     <p class="muted"><small>🔒 El texto se lee en tu iPhone. Las imágenes no se suben a ningún servidor.</small></p>
     <label class="btn" style="display:block;text-align:center;margin-top:12px">📷 Elegir imágenes o CSV<input id="file" type="file" multiple accept="image/*,.csv,text/csv,text/plain" hidden></label>
     <p id="status" class="muted" style="margin-top:14px"></p></div>
-    <p class="muted"><small>Consejos: sacá la captura con la lista completa de movimientos; no hace falta recortar. Los comprobantes individuales traen número de operación y hora exacta, así que son los más precisos. Para Excel: abrilo y guardalo como CSV.</small></p>`;
+    <p class="muted"><small>Consejos: sacá la captura con la lista completa de movimientos; no hace falta recortar. Los comprobantes individuales traen número de operación y hora exacta, así que son los más precisos. Para Excel: abrilo y guardalo como CSV.</small></p>
+    <p class="muted" style="text-align:center"><small>Versión ${VERSION}</small></p>`;
     $('#file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; run(f); };
     return;
   }
@@ -122,7 +124,7 @@ export function escanear() {
   const accOpt = (sel, list) => list.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   const total = groups.reduce((n, g) => n + g.items.filter((c) => c.include).length, 0);
   view.innerHTML = `<h1>${groups.length ? 'Revisar movimientos' : 'Captura de saldo'}</h1>` + balHTML + groups.map((g, gi) => `<h2>${esc(g.name)}</h2>
-  <div class="card"><label style="margin-top:0">Cuenta de estos movimientos</label><select data-g="${gi}" class="gacc">${accOpt(g.accountId, ctx.state.accounts)}</select>
+  <div class="card">${g.raw ? `<details style="margin-bottom:8px"><summary class="muted"><small>Ver texto leído</small></summary><pre style="white-space:pre-wrap;font-size:11px">${esc(g.raw)}</pre></details>` : ''}<label style="margin-top:0">Cuenta de estos movimientos</label><select data-g="${gi}" class="gacc">${accOpt(g.accountId, ctx.state.accounts)}</select>
   ${g.items.length ? g.items.map((c, ci) => row(g, gi, c, ci)).join('') : '<div class="empty">No encontré movimientos en esta imagen.<br><small>Probá con una captura más nítida o del listado completo.</small></div>'}</div>`).join('') +
   (groups.length ? `<div style="display:flex;gap:10px"><button id="save" style="flex:1" ${total ? '' : 'disabled'}>Guardar ${total} movimiento${total === 1 ? '' : 's'}</button><button class="sec" id="cancel">Cancelar</button></div>
   <p class="muted"><small>Los marcados con ⚠️ se leyeron una sola vez: verificá el importe. Los que dicen "ya registrada" están desmarcados para no duplicar.</small></p>` : '<button class="sec" id="cancel" style="width:100%">Listo</button>');
@@ -146,7 +148,7 @@ export function escanear() {
 const fmtAmt = (c) => (c % 100 ? money(c, true) : money(c));
 function balCard(b, bi) {
   const accs = ctx.state.accounts, h = norm(b.hint), sel = accs.find((a) => h && (norm(a.name).includes(h) || h.includes(norm(a.name))))?.id || accs[0]?.id;
-  return `<h2>${esc(b.name)}</h2><div class="card"><p style="margin-top:0">No hay movimientos acá: parece una pantalla de <b>saldo</b>. Tocá el importe que es el saldo de la cuenta:</p>
+  return `<h2>${esc(b.name)}</h2><div class="card"><details style="margin-bottom:10px"><summary class="muted"><small>Ver texto leído</small></summary><pre style="white-space:pre-wrap;font-size:11px">${esc(b.raw || '')}</pre></details><p style="margin-top:0">No hay movimientos acá: parece una pantalla de <b>saldo</b>. Tocá el importe que es el saldo de la cuenta:</p>
   <div class="chips" style="flex-wrap:wrap;margin:0 0 10px">${b.amounts.map((a) => `<button type="button" data-chip="${bi}.${a}">${fmtAmt(a)}</button>`).join('')}</div>
   <label style="margin-top:0">Saldo que muestra la captura</label><input id="bal-${bi}" inputmode="decimal" placeholder="$ 0,00">
   <p class="muted" style="margin:6px 4px"><small>Los centavitos chicos a veces no se leen: corregí el número si hace falta.</small></p>
@@ -256,8 +258,8 @@ async function run(files) {
     const imgs = files.filter((f) => f.type.startsWith('image/')), csvs = files.filter((f) => !f.type.startsWith('image/'));
     for (const f of csvs) { const err = ingestText(f.name, await f.text()); if (err) { say(err); if (!imgs.length && !groups.length) { busy = false; return; } } }
     if (imgs.length) for (const r of await withTimeout(readImages(imgs, say), 180000, 'Tardó demasiado en leer. Probá con una captura por vez y con buena conexión la primera vez.')) {
-      if (r.parsed.items.length) addGroup(r.name, r.parsed);
-      else { const amounts = S.findAmounts(r.text); if (amounts.length) balances.push({ name: r.name, amounts: amounts.slice(0, 8), hint: S.balanceHint(r.text) }); else say(`${r.name}: no encontré texto ni importes. Probá con una captura más nítida.`); }
+      if (r.parsed.items.length) { addGroup(r.name, r.parsed); groups[groups.length - 1].raw = r.raw; }
+      else { const amounts = S.findAmounts(r.text); if (amounts.length) balances.push({ name: r.name, amounts: amounts.slice(0, 8), hint: S.balanceHint(r.text), raw: r.raw }); else say(`${r.name}: no encontré texto ni importes. Probá con una captura más nítida.`); }
     }
     if (!groups.length && !balances.length) { if (!$('#status')?.textContent.includes('no encontré')) say('No encontré movimientos ni importes en esas imágenes.'); return; }
     escanear();

@@ -2,6 +2,7 @@ import * as DB from './db.js';
 import * as E from './engine.js';
 import * as M from './modules.js';
 import * as I from './importer.js';
+import { VERSION } from './version.js';
 import { money, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -223,7 +224,8 @@ async function ajustes() {
   <h2>Mis datos (privados, solo en este dispositivo)</h2><div class="card" style="display:grid;gap:10px">
   <button class="sec" id="csv">Exportar movimientos (CSV)</button><button class="sec" id="json">Copia de seguridad completa (JSON)</button>
   <button class="sec" id="imp">Restaurar copia de seguridad</button><input type="file" id="file" accept=".json" hidden></div>
-  <p class="muted"><small>Hacé una copia de seguridad cada tanto y guardala en Archivos › iCloud Drive. Las reglas aprendidas: ${state.rules.length}.</small></p>`;
+  <p class="muted"><small>Hacé una copia de seguridad cada tanto y guardala en Archivos › iCloud Drive. Las reglas aprendidas: ${state.rules.length}.</small></p>
+  <p class="muted" style="text-align:center"><small>Versión de la app: <b>${VERSION}</b></small></p>`;
   $('#theme').value = theme; $('#theme').onchange = async (e) => { await DB.setSetting('theme', e.target.value); applyTheme(e.target.value); };
   $('#emp').onchange = async (e) => { await DB.setSetting('employers', e.target.value.split(',').map((s) => s.trim()).filter(Boolean)); await load(); toast('Guardado'); };
   $('#mynames').onchange = async (e) => { await DB.setSetting('myNames', e.target.value.split(',').map((x) => x.trim()).filter(Boolean)); await load(); toast('Guardado'); };
