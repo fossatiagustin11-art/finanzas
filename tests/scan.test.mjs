@@ -148,3 +148,13 @@ test('ranking de saldo: el grande junto a la etiqueta gana; préstamos y cotizac
   const dud = [ln('$ 1.000', 100, 140), ln('$ 2.000', 300, 340)];
   assert.equal(S.rankIsClear(S.rankAmounts(dud, 2532)), false);
 });
+
+test('captura de una notificación (sin fecha): compra de hoy', () => {
+  const r = S.parseScreenText('Personal Pay\nCompra aprobada\nRealizaste una compra en SHELL BOX por $ 35.000,50\nahora');
+  assert.equal(r.items.length, 1); const i = r.items[0];
+  assert.equal(i.amount, 3500050); assert.equal(i.sign, '-'); assert.equal(i.description, 'SHELL BOX');
+  assert.equal(i.ts.slice(0, 10), new Date().toISOString().slice(0, 10));
+  assert.equal(E.categorize({ description: i.description, type: 'expense' }).categoryId, 'combustible');
+  // una pantalla de saldo/publicidad NO se toma como notificación
+  assert.equal(S.parseScreenText('Pesos\n$ 26.501\nPréstamo ¡Pedí $300.000 ahora!').items.length, 0);
+});

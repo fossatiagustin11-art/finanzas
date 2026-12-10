@@ -35,6 +35,8 @@ function methodFrom(s = '') {
 
 function describe(item) {
   const t = item.title.replace(/\s+/g, ' ').trim();
+  const nm = t.match(/compr\w*\s+(?:en|de)\s+(.+?)(?:\s+(?:por|de|a|con))?$/i);
+  if (nm && !/^compra en\s/i.test(t)) return nm[1].trim();
   const m = t.match(/^compra en\s+(.+)/i);
   if (m) return m[1];
   if (/^transferencia (enviada|a terceros)$/i.test(t) && item.counterparty) return `Transferencia a ${item.counterparty}`;
@@ -138,10 +140,12 @@ function parseList(text, opts = {}) {
   return items;
 }
 
+const NOTIF_RE = /compraste|realizaste una compra|compra (aprobada|en|de)|pagaste|pago (aprobado|de|en)|consumo|debit|te (envio|transfirio|deposito|pago)|cobraste|recibiste/;
 /** Punto de entrada. sparseText es una segunda lectura (modo disperso) usada si al comprobante le falta el importe. */
 export function parseScreenText(text, sparseText = '', opts = {}) {
   if (isReceipt(text)) return parseReceipt(text, sparseText, opts);
-  const items = parseList(text, opts);
+  let items = parseList(text, opts);
+  if (!items.length && NOTIF_RE.test(normalize(text))) items = parseList(text, { ...opts, allowUndated: true }).filter((i) => NOTIF_RE.test(normalize(`${i.title} ${i.sub}`)));
   const hint = /actividad|personal pay|con dinero/i.test(text) ? 'Personal Pay' : /ctas propias|transferencia a terceros|movimientos/i.test(text) ? 'Galicia' : '';
   return { receipt: false, accountHint: hint, items };
 }
