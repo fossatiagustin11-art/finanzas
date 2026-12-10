@@ -19,6 +19,7 @@ export const CATEGORIES = [
   { id: 'transf_recibida', name: 'Transferencias recibidas', icon: '📥', kind: 'income' },
   { id: 'ocasional', name: 'Ingresos ocasionales', icon: '🎁', kind: 'income' },
   { id: 'otros_ingresos', name: 'Otros ingresos', icon: '➕', kind: 'income' },
+  { id: 'cobro_deuda', name: 'Cobro de deuda (no es ingreso)', icon: '🤝', kind: 'income' },
 ];
 export const catById = (id) => CATEGORIES.find((c) => c.id === id);
 
@@ -160,6 +161,7 @@ export function monthSummary(txs, ym) {
   const byCat = {}, incByCat = {};
   for (const t of txs) {
     if (monthKey(t.ts) !== ym) continue;
+    if (t.type === 'income' && t.categoryId === 'cobro_deuda') continue; // recuperar plata prestada no es ganar plata
     if (t.type === 'income') { income += t.amount; incByCat[t.categoryId] = (incByCat[t.categoryId] || 0) + t.amount; }
     else if (t.type === 'expense') { expense += t.amount; byCat[t.categoryId] = (byCat[t.categoryId] || 0) + t.amount; }
   }
@@ -201,4 +203,104 @@ export function overspendingCategories(txs, ym, lookback = 3, factor = 1.3) {
     if (amt > avg * factor && amt - avg > 100 * 100) out.push({ categoryId: cat, amount: amt, average: avg, ratio: amt / avg });
   }
   return out.sort((a, b) => b.ratio - a.ratio);
+}
+
+// ================= Etapa 2: deudas, vencimientos, ahorros =================
+export const DEBT_KINDS = {
+  owe: { name: 'Debo', icon: '📤', dir: 'pay' },
+  owed: { name: 'Me deben', icon: '📥', dir: 'collect' },
+  card: { name: 'Tarjeta de crédito', icon: '💳', dir: 'pay' },
+  installment: { name: 'Cuotas / préstamo', icon: '🧮', dir: 'pay' },
+};
+const pad = (n) => String(n).padStart(2, '0');
+export const isoDate = (d) => d.toISOString().slice(0, 10);
+
+/** Suma meses a 'YYYY-MM-DD' ajustando el día al fin de mes (31 ene + 1 mes = 28/29 feb). */
+export function addMonths(date, n) {
+  const [y, m, d] = date.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + n, 1));
+  const dim = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  return `${first.getUTCFullYear()}-${pad(first.getUTCMonth() + 1)}-${pad(Math.min(d, dim))}`;
+}
+export const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+
+export const debtPaid = (d) => (d.payments || []).reduce((s, p) => s + p.amount, 0);
+export const debtRemaining = (d) => Math.max(0, d.principal - debtPaid(d));
+export const debtMonthlyInterest = (d) => Math.round(debtRemaining(d) * (d.rate || 0) / 100);
+const isInstallments = (d) => d.installmentAmount > 0 && d.installmentsTotal > 0 && d.dueDate;
+
+/** Todas las cuotas/vencimientos pendientes de una deuda hasta `toDate`. */
+export function debtDues(d, toDate) {
+  if (d.closed || debtRemaining(d) <= 0 || !d.dueDate) return [];
+  const dir = DEBT_KINDS[d.kind]?.dir || 'pay';
+  const base = { debtId: d.id, name: d.name, direction: dir, kind: d.kind };
+  if (!isInstallments(d)) return [{ ...base, date: d.dueDate, amount: debtRemaining(d) }];
+  const out = [];
+  let left = debtRemaining(d);
+  const paidCount = Math.floor(debtPaid(d) / d.installmentAmount);
+  for (let i = paidCount; i < d.installmentsTotal && left > 0; i++) {
+    const date = addMonths(d.dueDate, i);
+    const amount = Math.min(d.installmentAmount, left);
+    left -= amount;
+    if (date > toDate && out.length) break;
+    out.push({ ...base, date, amount, n: i + 1, of: d.installmentsTotal });
+    if (date > toDate) break;
+  }
+  return out;
+}
+
+/** Vencimientos de los próximos `days` días (más el próximo atrasado de cada deuda). */
+export function upcomingDues(debts, today, days = 30) {
+  const to = isoDate(new Date(Date.parse(today) + days * 864e5));
+  const out = [];
+  for (const d of debts) for (const due of debtDues(d, to)) {
+    if (due.date <= to) out.push({ ...due, overdue: due.date < today, inDays: daysBetween(today, due.date) });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function goalSaved(g) { return (g.contributions || []).reduce((s, c) => s + c.amount, 0); }
+/** Progreso y cuánto ahorrar por semana/mes para llegar a la fecha objetivo. */
+export function goalProgress(g, today) {
+  const saved = goalSaved(g), remaining = Math.max(0, g.target - saved);
+  const pct = g.target ? Math.min(100, (saved / g.target) * 100) : 0;
+  let perWeek = null, perMonth = null, daysLeft = null;
+  if (g.deadline && remaining > 0) {
+    daysLeft = daysBetween(today, g.deadline);
+    const weeks = Math.max(1, Math.ceil(daysLeft / 7));
+    perWeek = Math.ceil(remaining / weeks);
+    perMonth = Math.ceil(remaining / Math.max(1, daysLeft / 30.44));
+  }
+  return { saved, remaining, pct, perWeek, perMonth, daysLeft, done: remaining === 0 };
+}
+
+/**
+ * Disponible real = total en cuentas − ahorrado en objetivos − comprometido (a pagar en 30 días, incluye atrasado).
+ */
+export function availability(totalCents, goals, debts, today, days = 30) {
+  const saved = goals.reduce((s, g) => s + goalSaved(g), 0);
+  const dues = upcomingDues(debts, today, days);
+  const committed = dues.filter((d) => d.direction === 'pay').reduce((s, d) => s + d.amount, 0);
+  const toCollect = dues.filter((d) => d.direction === 'collect').reduce((s, d) => s + d.amount, 0);
+  return { total: totalCents, saved, committed, toCollect, available: totalCents - saved - committed };
+}
+export function debtTotals(debts) {
+  let owe = 0, owed = 0;
+  for (const d of debts) { if (d.closed) continue; (DEBT_KINDS[d.kind]?.dir === 'collect' ? (owed += debtRemaining(d)) : (owe += debtRemaining(d))); }
+  return { owe, owed };
+}
+
+/** Archivo .ics con avisos (1 día antes y el mismo día) para importar al Calendario del iPhone. */
+export function duesToICS(dues) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+  const ev = dues.map((d) => {
+    const day = d.date.replace(/-/g, '');
+    const next = isoDate(new Date(Date.parse(d.date) + 864e5)).replace(/-/g, '');
+    const label = `${d.direction === 'pay' ? 'Pagar' : 'Cobrar'}: ${d.name}${d.n ? ` (cuota ${d.n}/${d.of})` : ''}`;
+    return ['BEGIN:VEVENT', `UID:${d.debtId}-${day}-${d.n || 0}@finanzas`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${next}`,
+      `SUMMARY:${label.replace(/[,;\\]/g, ' ')}`, `DESCRIPTION:Monto $${Math.round(d.amount / 100)}`,
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Vencimiento mañana', 'TRIGGER:-P1D', 'END:VALARM',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Vence hoy', 'TRIGGER:PT9H', 'END:VALARM', 'END:VEVENT'].join('\r\n');
+  });
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Finanzas//ES', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n');
 }

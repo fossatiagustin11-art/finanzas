@@ -1,10 +1,11 @@
 import * as DB from './db.js';
 import * as E from './engine.js';
+import * as M from './modules.js';
 import { money, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const state = { accounts: [], txs: [], rules: [], settings: { employers: [] } };
+const state = { accounts: [], txs: [], rules: [], debts: [], goals: [], settings: { employers: [] } };
 const METHODS = ['Transferencia', 'Débito', 'Crédito', 'QR', 'Efectivo', 'Otro'];
 const SOURCES = { manual: 'Manual', csv: 'CSV', shortcut: 'Atajo iOS', email: 'Correo' };
 
@@ -13,6 +14,8 @@ async function load() {
   state.accounts = (await DB.all('accounts')).filter((a) => !a.archived);
   state.txs = (await DB.all('transactions')).sort((a, b) => b.ts.localeCompare(a.ts));
   state.rules = await DB.all('rules');
+  state.debts = await DB.all('debts');
+  state.goals = await DB.all('goals');
   state.settings.employers = await DB.getSetting('employers', []);
 }
 const acc = (id) => state.accounts.find((a) => a.id === id);
@@ -48,9 +51,15 @@ function home() {
   const over = E.overspendingCategories(state.txs, ym);
   const topCats = Object.entries(ms.byCat).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const topMax = topCats[0]?.[1] || 1;
+  const todayS = toLocalInput().slice(0, 10);
+  const av = E.availability(total, state.goals, state.debts, todayS);
+  const dues = E.upcomingDues(state.debts.filter((d) => !d.closed), todayS, 30);
+  const dt = E.debtTotals(state.debts);
+  const urgent = dues.filter((d) => d.direction === 'pay' && d.inDays <= 3);
 
   let h = `<h1>Hola 👋</h1>
   <div class="card hero"><small>Dinero total disponible</small><div class="big" id="total">${money(total)}</div><small>${monthLabel(ym)}</small></div>`;
+  urgent.slice(0, 3).forEach((d) => { h += `<div class="banner alert"><span>⏰ ${d.overdue ? 'Atrasado' : d.inDays === 0 ? 'Vence hoy' : `Vence en ${d.inDays} d`}: ${esc(d.name)} · ${money(d.amount)}</span><button class="sm" data-go="#/deuda?id=${d.debtId}">Ver</button></div>`; });
   if (review) h += `<div class="banner"><span>❓ ${review} movimiento${review > 1 ? 's' : ''} sin categoría clara</span><button class="sm" data-go="#/movimientos?f=review">Revisar</button></div>`;
   pairs.slice(0, 2).forEach(([o, i]) => {
     h += `<div class="banner"><span>🔁 ¿${money(o.amount)} de ${esc(accName(o.accountId))} a ${esc(accName(i.accountId))} es una transferencia entre tus cuentas?</span><button class="sm" data-pair="${o.id}|${i.id}">Sí</button></div>`;
@@ -62,6 +71,13 @@ function home() {
   h += `<div class="grid" style="margin-top:12px"><div class="card"><small class="muted">Ingresos del mes</small><div class="big inc">${money(ms.income)}</div></div>
   <div class="card"><small class="muted">Gastos del mes</small><div class="big exp">${money(ms.expense)}</div></div></div>
   <div class="card" style="margin-top:12px"><small class="muted">Balance mensual</small><div class="big ${ms.balance < 0 ? 'exp' : 'inc'}">${money(ms.balance)}</div></div>`;
+  const seg = (v, c) => `<i style="width:${Math.max(0, v) / Math.max(1, total) * 100}%;background:${c}"></i>`;
+  h += `<h2>¿Cuánto tengo realmente?</h2><div class="card"><div class="stack">${seg(av.available, 'var(--inc)')}${seg(av.committed, 'var(--warn)')}${seg(av.saved, '#4c8dff')}</div>
+  <div class="row"><span class="grow">🟢 Disponible para gastar</span><span class="amt ${av.available < 0 ? 'exp' : ''}">${money(av.available)}</span></div>
+  <div class="row"><span class="grow">🟠 Comprometido (próx. 30 días)</span><span class="amt">${money(av.committed)}</span></div>
+  <div class="row"><span class="grow">🔵 Ahorrado en objetivos</span><span class="amt">${money(av.saved)}</span></div>
+  ${dt.owe || dt.owed ? `<div class="row"><span class="grow">Deuda total · me deben</span><span class="amt"><span class="exp">${money(dt.owe)}</span> · <span class="inc">${money(dt.owed)}</span></span></div>` : ''}</div>`;
+  h += `<h2>Próximos vencimientos</h2><div class="card">${dues.length ? dues.slice(0, 5).map(M.dueRow).join('') : '<div class="empty">Nada por vencer en 30 días</div>'}</div>`;
   h += `<h2>Por cuenta</h2><div class="card">${state.accounts.map((a) => `<div class="row"><span class="dot" style="background:${a.color}22">${a.type === 'cash' ? '💵' : a.type === 'bank' ? '🏦' : '📱'}</span><span class="grow">${esc(a.name)}</span><span class="amt">${money(bal[a.id] || 0)}</span></div>`).join('') || '<div class="empty">Agregá tu primera cuenta</div>'}</div>`;
   h += `<h2>Evolución (6 meses)</h2><div class="card">${barsChart(months, series)}</div>`;
   h += `<h2>Ritmo de gasto</h2><div class="grid"><div class="card"><small class="muted">Hoy</small><div class="amt">${money(rates.today)}</div></div><div class="card"><small class="muted">Últimos 7 días</small><div class="amt">${money(rates.week)}</div></div>
@@ -69,6 +85,7 @@ function home() {
   h += `<h2>Mayores gastos del mes</h2><div class="card">${topCats.length ? topCats.map(([id, v]) => { const c = E.catById(id); return `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between"><span>${c.icon} ${c.name}</span><span class="amt">${money(v)}</span></div><div class="bar"><i style="width:${(v / topMax) * 100}%"></i></div></div>`; }).join('') : '<div class="empty">Todavía no hay gastos este mes</div>'}</div>`;
   view.innerHTML = h;
   view.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => (location.hash = b.dataset.go));
+  M.bindDue(view);
   view.querySelectorAll('[data-pair]').forEach((b) => b.onclick = async () => {
     const [oid, iid] = b.dataset.pair.split('|');
     const o = state.txs.find((t) => t.id === oid), i = state.txs.find((t) => t.id === iid);
@@ -212,15 +229,18 @@ async function ajustes() {
 async function route() {
   const [path, q] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(q || '');
-  const tab = { '/': 'home', '/movimientos': 'movimientos', '/nuevo': 'nuevo', '/cuentas': 'cuentas', '/ajustes': 'ajustes' }[path] || 'home';
+  const R = { '/': ['home', home], '/movimientos': ['movimientos', movimientos], '/nuevo': ['nuevo', form], '/deudas': ['deudas', M.deudas], '/deuda': ['deudas', M.deuda], '/deuda-form': ['deudas', M.deudaForm],
+    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos] };
+  const [tab, fn] = R[path] || R['/'];
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-  ({ home, movimientos, nuevo: form, cuentas, ajustes }[tab === 'nuevo' ? 'nuevo' : tab])(params);
+  fn(params);
   scrollTo(0, 0);
 }
 async function refresh() { await load(); await route(); }
 window.addEventListener('hashchange', route);
 
 (async () => {
+  M.init({ state, view, refresh, toast, accName });
   await DB.seedIfEmpty();
   applyTheme(await DB.getSetting('theme', 'auto'));
   await load(); await route();

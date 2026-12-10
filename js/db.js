@@ -1,6 +1,6 @@
 // Capa de datos local: IndexedDB. Los datos quedan en tu iPhone.
-const DB_NAME = 'finanzas', VERSION = 1;
-const STORES = ['accounts', 'transactions', 'rules', 'settings'];
+const DB_NAME = 'finanzas', VERSION = 2;
+const STORES = ['accounts', 'transactions', 'rules', 'settings', 'debts', 'goals'];
 let dbp;
 
 function open() {
