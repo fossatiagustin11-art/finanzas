@@ -47,16 +47,18 @@ async function readImages(files, onStatus) {
       onStatus(`Captura ${i + 1} de ${files.length}…`);
       const img = await downscale(files[i]);
       await worker.setParameters({ tessedit_pageseg_mode: T.PSM.AUTO });
-      const a = (await worker.recognize(img)).data.text;
+      const pool = [], grab = (r) => pool.push(...(r.data.lines || []).map((l) => ({ text: l.text, bbox: l.bbox })));
+      let imgH = 0; try { imgH = (await createImageBitmap(img)).height; } catch { /* sin alto */ }
+      const ra = await worker.recognize(img, {}, { blocks: true }); grab(ra); const a = ra.data.text;
       await worker.setParameters({ tessedit_pageseg_mode: T.PSM.SPARSE_TEXT });
-      const b = (await worker.recognize(img)).data.text;
+      const rb = await worker.recognize(img, {}, { blocks: true }); grab(rb); const b = rb.data.text;
       const parsed = S.parseReadings(a, b, scanOpts()); let text = a + '\n' + b;
       if (!parsed.items.length) { // quizá sea una pantalla de saldo (texto claro sobre color): tercera lectura invertida
         onStatus(`Captura ${i + 1} de ${files.length}: probando otra lectura…`);
         await worker.setParameters({ tessedit_pageseg_mode: T.PSM.AUTO });
-        try { text += '\n' + (await worker.recognize(await inverted(img))).data.text; } catch { /* sigue con lo leído */ }
+        try { const rc = await worker.recognize(await inverted(img), {}, { blocks: true }); grab(rc); text += '\n' + rc.data.text; } catch { /* sigue con lo leído */ }
       }
-      out.push({ name: files[i].name, parsed, text, raw: a + (b && b !== a ? '\n--- 2ª lectura ---\n' + b : '') });
+      out.push({ name: files[i].name, parsed, text, pool, imgH, raw: a + (b && b !== a ? '\n--- 2ª lectura ---\n' + b : '') });
     }
   } finally { await worker.terminate(); }
   return out;
@@ -149,8 +151,10 @@ export function escanear() {
 const fmtAmt = (c) => (c % 100 ? money(c, true) : money(c));
 function balCard(b, bi) {
   const accs = ctx.state.accounts, h = norm(b.hint), sel = accs.find((a) => h && (norm(a.name).includes(h) || h.includes(norm(a.name))))?.id || accs[0]?.id;
-  return `<h2>${esc(b.name)}</h2><div class="card"><details style="margin-bottom:10px"><summary class="muted"><small>Ver texto leído</small></summary><pre style="white-space:pre-wrap;font-size:11px">${esc(b.raw || '')}</pre></details><p style="margin-top:0">No hay movimientos acá: parece una pantalla de <b>saldo</b>. Tocá el importe que es el saldo de la cuenta:</p>
-  <div class="chips" style="flex-wrap:wrap;margin:0 0 10px">${b.amounts.map((a) => `<button type="button" data-chip="${bi}.${a}">${fmtAmt(a)}</button>`).join('')}</div>
+  return `<h2>${esc(b.name)}</h2><div class="card"><details style="margin-bottom:10px"><summary class="muted"><small>Ver texto leído</small></summary><pre style="white-space:pre-wrap;font-size:11px">${esc(b.raw || '')}</pre></details><p style="margin-top:0">No hay movimientos acá: parece una pantalla de <b>saldo</b>.</p>
+  ${b.best ? `<div class="banner" style="display:block"><b>Detecté este saldo: ${fmtAmt(b.best)}</b><br><small>${b.clear ? 'Es el importe más grande y está junto a la etiqueta de la cuenta.' : 'Creo que es este, pero hay otros parecidos: revisalo.'}</small></div>` : ''}
+  <small class="muted">${b.best ? 'Otros importes que vi (tocá si el saldo es otro):' : 'Tocá el importe que es el saldo:'}</small>
+  <div class="chips" style="flex-wrap:wrap;margin:6px 0 10px">${b.amounts.map((a) => `<button type="button" class="${a === b.best ? '' : 'sec'}" data-chip="${bi}.${a}">${fmtAmt(a)}</button>`).join('')}</div>
   <label style="margin-top:0">Saldo que muestra la captura</label><input id="bal-${bi}" inputmode="decimal" placeholder="$ 0,00">
   <p class="muted" style="margin:6px 4px"><small>Los centavitos chicos a veces no se leen: corregí el número si hace falta.</small></p>
   <label>Cuenta</label><select id="balacc-${bi}">${accs.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
@@ -175,7 +179,8 @@ function bindBalances() {
     const accEl = $(`#balacc-${bi}`); if (!accEl) return;
     const cur = E.balances(ctx.state.accounts, ctx.state.txs)[accEl.value] || 0;
     const near = [...b.amounts].sort((x, y) => Math.abs(x - cur) - Math.abs(y - cur))[0];
-    if (cur > 0 && near && Math.abs(near - cur) / cur < 0.25) $(`#bal-${bi}`).value = (near / 100).toString().replace('.', ',');
+    const pick = b.best || (cur > 0 && near && Math.abs(near - cur) / cur < 0.25 ? near : null);
+    if (pick) $(`#bal-${bi}`).value = (pick / 100).toString().replace('.', ',');
     accEl.onchange = () => updateCmp(bi); $(`#bal-${bi}`).oninput = () => updateCmp(bi); updateCmp(bi);
   });
   view.querySelectorAll('[data-chip]').forEach((el) => el.onclick = () => { const [bi, a] = el.dataset.chip.split('.'); $(`#bal-${bi}`).value = (+a / 100).toString().replace('.', ','); updateCmp(+bi); });
@@ -260,7 +265,7 @@ async function run(files) {
     for (const f of csvs) { const err = ingestText(f.name, await f.text()); if (err) { say(err); if (!imgs.length && !groups.length) { busy = false; return; } } }
     if (imgs.length) for (const r of await withTimeout(readImages(imgs, say), 180000, 'Tardó demasiado en leer. Probá con una captura por vez y con buena conexión la primera vez.')) {
       if (r.parsed.items.length) { addGroup(r.name, r.parsed); groups[groups.length - 1].raw = r.raw; }
-      else { const amounts = S.findAmounts(r.text); if (amounts.length) balances.push({ name: r.name, amounts: amounts.slice(0, 8), hint: S.balanceHint(r.text), raw: r.raw }); else say(`${r.name}: no encontré texto ni importes. Probá con una captura más nítida.`); }
+      else { const amounts = S.findAmounts(r.text); if (amounts.length) { const ranked = S.rankAmounts(r.pool || [], r.imgH); const ordered = ranked.length ? ranked.map((x) => x.amount).concat(amounts.filter((a) => !ranked.some((x) => x.amount === a))) : amounts; balances.push({ name: r.name, amounts: ordered.slice(0, 8), best: ranked[0]?.amount || null, clear: ranked.length ? S.rankIsClear(ranked) : false, hint: S.balanceHint(r.text), raw: r.raw }); } else say(`${r.name}: no encontré texto ni importes. Probá con una captura más nítida.`); }
     }
     if (!groups.length && !balances.length) { if (!$('#status')?.textContent.includes('no encontré')) say('No encontré movimientos ni importes en esas imágenes.'); return; }
     escanear();

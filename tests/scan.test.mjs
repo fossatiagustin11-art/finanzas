@@ -137,3 +137,14 @@ test('comprobante con frase propia gana sobre palabras de egreso', () => {
   assert.equal(S.parseScreenText(txt).items[0].sign, '-');
   assert.equal(S.parseScreenText(txt, '', { incomeWords: ['comprobante enviado'] }).items[0].sign, '+');
 });
+
+test('ranking de saldo: el grande junto a la etiqueta gana; préstamos y cotizaciones se descartan', () => {
+  const ln = (text, y0, y1) => ({ text, bbox: { y0, y1 } });
+  const pp = [ln('Pesos', 705, 730), ln('$ 26.50128 >', 760, 820), ln('Préstamo ¡Pedí $300.000 ahora!', 1650, 1687)];
+  const r = S.rankAmounts(pp, 2532); assert.equal(r[0].amount, 2650100); assert.equal(S.rankIsClear(r), true);
+  const gal = [ln('Caja de ahorro en pesos', 380, 410), ln('$ 258.113', 440, 540), ln('COMPRAR A DÓLAR VENDER A', 950, 985), ln('$1.655,00 $1.595,00', 1010, 1050)];
+  assert.equal(S.rankAmounts(gal, 2532)[0].amount, 25811300);
+  // dos importes parecidos: no es "claro"
+  const dud = [ln('$ 1.000', 100, 140), ln('$ 2.000', 300, 340)];
+  assert.equal(S.rankIsClear(S.rankAmounts(dud, 2532)), false);
+});

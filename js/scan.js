@@ -247,3 +247,25 @@ export function balanceHint(text) {
   if (/personal pay|alias\s*\/?\s*cvu|billetera/i.test(text)) return 'Personal Pay';
   return '';
 }
+
+// ---------------- Detectar cuál importe es el SALDO (usa tamaño y posición del texto) ----------------
+const NEG_CTX = /prestamo|pedi\b|comprar|vender|dolar|usd|beneficio|promo|cuota|ahora|hasta|ver mas|cashback|reintegro|limite|oferta|descuento|tasa|\btna\b|\btea\b|cotizacion/;
+const POS_CTX = /pesos|caja de ahorro|cuenta|saldo|disponible|dinero|total/;
+/** lines: [{text, bbox:{y0,y1}}] de la lectura OCR. Devuelve [{amount, score}] de mayor a menor probabilidad de ser el saldo. */
+export function rankAmounts(lines, imgH = 0) {
+  const L = lines.map((l) => ({ raw: l.text, t: normalize(l.text), h: l.bbox.y1 - l.bbox.y0, y0: l.bbox.y0, y1: l.bbox.y1 })).sort((a, b) => a.y0 - b.y0);
+  const best = new Map();
+  L.forEach((l, i) => {
+    const amts = findAmounts(l.raw); if (!amts.length) return;
+    const prev = L.slice(Math.max(0, i - 2), i).filter((p) => l.y0 - p.y1 < 140).map((p) => p.t).join(' ');
+    const own = l.t.replace(/[\d.,$ ]+/g, ' ');
+    let score = l.h;
+    if (POS_CTX.test(prev) || POS_CTX.test(own)) score *= 1.5;
+    if (NEG_CTX.test(l.t) || NEG_CTX.test(prev)) score *= 0.2;
+    if (imgH && l.y0 > imgH * 0.7) score *= 0.7;
+    for (const a of amts) if (!best.has(a) || best.get(a) < score) best.set(a, score);
+  });
+  return [...best].map(([amount, score]) => ({ amount, score })).sort((a, b) => b.score - a.score);
+}
+/** ¿El primero es claramente el saldo? (bastante más probable que el segundo) */
+export const rankIsClear = (r) => r.length === 1 || (r.length > 1 && r[0].score >= r[1].score * 1.35);
