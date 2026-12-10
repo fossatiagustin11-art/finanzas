@@ -20,6 +20,7 @@ async function load() {
   state.debts = await DB.all('debts');
   state.goals = await DB.all('goals');
   state.settings.employers = await DB.getSetting('employers', []);
+  state.settings.myNames = await DB.getSetting('myNames', []);
 }
 const acc = (id) => state.accounts.find((a) => a.id === id);
 const accName = (id) => state.allAccounts.find((a) => a.id === id)?.name || '—';
@@ -218,12 +219,14 @@ async function ajustes() {
   view.innerHTML = `<h1>Ajustes</h1>
   <h2>Apariencia</h2><div class="card"><select id="theme"><option value="auto">Automático</option><option value="light">Claro</option><option value="dark">Oscuro</option></select></div>
   <h2>Detección de sueldo</h2><div class="card"><label style="margin-top:0">Nombres de tus empleadores (separados por coma)</label><input id="emp" placeholder="Ej: Acme S.A., Empresa XYZ" value="${esc(state.settings.employers.join(', '))}"><p class="muted"><small>Una transferencia recibida con ese nombre se clasifica como sueldo.</small></p></div>
+  <h2>Tu nombre en los comprobantes</h2><div class="card"><input id="mynames" placeholder="Ej: Juan Pérez" value="${esc((state.settings.myNames || []).join(', '))}"><p class="muted"><small>Sirve para saber si una transferencia entró o salió. Se aprende solo de tus comprobantes; podés corregirlo acá (separá con coma).</small></p></div>
   <h2>Mis datos (privados, solo en este dispositivo)</h2><div class="card" style="display:grid;gap:10px">
   <button class="sec" id="csv">Exportar movimientos (CSV)</button><button class="sec" id="json">Copia de seguridad completa (JSON)</button>
   <button class="sec" id="imp">Restaurar copia de seguridad</button><input type="file" id="file" accept=".json" hidden></div>
   <p class="muted"><small>Hacé una copia de seguridad cada tanto y guardala en Archivos › iCloud Drive. Las reglas aprendidas: ${state.rules.length}.</small></p>`;
   $('#theme').value = theme; $('#theme').onchange = async (e) => { await DB.setSetting('theme', e.target.value); applyTheme(e.target.value); };
   $('#emp').onchange = async (e) => { await DB.setSetting('employers', e.target.value.split(',').map((s) => s.trim()).filter(Boolean)); await load(); toast('Guardado'); };
+  $('#mynames').onchange = async (e) => { await DB.setSetting('myNames', e.target.value.split(',').map((x) => x.trim()).filter(Boolean)); await load(); toast('Guardado'); };
   $('#csv').onclick = () => {
     const rows = [['fecha', 'tipo', 'importe', 'cuenta', 'cuenta_destino', 'categoria', 'descripcion', 'metodo', 'estado', 'fuente']];
     state.txs.forEach((t) => rows.push([t.ts, t.type, (t.amount / 100).toFixed(2), accName(t.accountId), t.toAccountId ? accName(t.toAccountId) : '', E.catById(t.categoryId)?.name || '', t.description, t.method, t.status, t.source]));

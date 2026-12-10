@@ -44,7 +44,10 @@ function describe(item) {
 /** ¿Es un comprobante individual (un solo movimiento, con N° de operación)? */
 export const isReceipt = (text) => /n.{0,2}\s*de\s+operaci[oó]n/i.test(text);
 
-function parseReceipt(text, sparseText = '') {
+const INCOMING = /recibid[ao]|recibiste|te (transfirieron|enviaron|depositaron|acreditaron|pagaron)|acreditad[ao]|ingreso de dinero|dinero (recibido|ingresado)|dep[oó]sito recibido|transferencia de\b|cobro/i;
+const OUTGOING = /enviad[ao]|enviaste|transferiste|pagaste|pago (realizado|enviado)|compra en|d[eé]bito|retiro/i;
+
+function parseReceipt(text, sparseText = '', opts = {}) {
   const L = lines(text);
   const all = [text, sparseText].join('\n');
   const dt = all.match(/(\d{2})\/(\d{2})\/(\d{4}|\d{2})[^\n]{0,8}?(\d{2}):(\d{2})(?::(\d{2}))?/);
@@ -55,18 +58,28 @@ function parseReceipt(text, sparseText = '') {
   const head = cut > 0 ? text.slice(0, cut) : text;
   const am = head.match(AMOUNT) || (sparseText && sparseText.slice(0, sparseText.search(/\bDe:|Medio de pago/i) > 0 ? sparseText.search(/\bDe:|Medio de pago/i) : undefined).match(AMOUNT)) || sparseText.match(AMOUNT);
   const isPP = /personal\s*pay/i.test(text) && !/banco galicia/i.test(text);
-  const enviada = /transferencia enviada/i.test(text), recibida = /transferencia recibida/i.test(text);
   const compra = text.match(/compra en\s*\n?\s*(.*)/i);
   const nextAfter = (label) => { const i = L.findIndex((l) => new RegExp(`^${label}`, 'i').test(l)); return i >= 0 ? (L[i].replace(new RegExp(`^${label}\\s*`, 'i'), '') || L[i + 1] || '') : ''; };
   const cuentas = [...text.matchAll(/cuenta en\s+(.+)/gi)].map((x) => x[1].trim());
-  let title = enviada ? 'Transferencia enviada' : recibida ? 'Transferencia recibida' : compra ? `Compra en ${(compra[1] || '').trim() || nextAfter('Comercio')}` : (L.find((l) => /pago|retiro|dep[oó]sito|cobro/i.test(l)) || 'Movimiento');
-  const comercio = nextAfter('Comercio');
-  if (compra && !(compra[1] || '').trim()) title = `Compra en ${comercio}`;
-  const counterparty = enviada ? nextAfter('Para:') : recibida ? nextAfter('De:') : '';
-  const own = enviada || recibida ? normalize(nextAfter('De:')) && normalize(nextAfter('De:')) === normalize(nextAfter('Para:')) : false;
+  const fromName = nextAfter('De:').replace(/\s+/g, ' ').trim(), toName = nextAfter('Para:').replace(/\s+/g, ' ').trim();
+  // ¿entró o salió plata? primero por las palabras del encabezado, después por tu nombre aprendido
+  const top = L.slice(0, 8).join(' ');
+  const inc = INCOMING.test(top), out = OUTGOING.test(top) || !!compra;
+  const mine = (opts.myNames || []).map(normalize);
+  let sign = '-', uncertain = false;
+  if (inc && !out) sign = '+';
+  else if (out && !inc) sign = '-';
+  else if (mine.includes(normalize(toName)) && !mine.includes(normalize(fromName))) sign = '+';
+  else if (mine.includes(normalize(fromName)) && !mine.includes(normalize(toName))) sign = '-';
+  else uncertain = true;
+  const transf = /transferencia|transfer/i.test(top) || (!compra && (fromName || toName));
+  let title = compra ? `Compra en ${(compra[1] || '').trim() || nextAfter('Comercio')}` : transf ? (sign === '+' ? 'Transferencia recibida' : 'Transferencia enviada') : (L.find((l) => /pago|retiro|dep[oó]sito|cobro/i.test(l)) || 'Movimiento');
+  const counterparty = sign === '+' ? fromName : toName;
+  const own = !!(fromName && normalize(fromName) === normalize(toName));
+  const enviada = sign === '-', recibida = sign === '+';
   if (!am) return { receipt: true, needsSparse: true, items: [] };
   const item = {
-    amount: cents(am[2]), sign: recibida ? '+' : '-', title, counterparty: counterparty.replace(/\s+/g, ' ').trim(), sub: nextAfter('Medio de pago'),
+    amount: cents(am[2]), sign, title, counterparty: counterparty.replace(/\s+/g, ' ').trim(), fromName, toName, uncertain: uncertain && !compra, sub: nextAfter('Medio de pago'),
     externalId: opm ? opm[1] : null, concept: nextAfter('Concepto'), method: compra ? methodFrom(nextAfter('Medio de pago')) : 'Transferencia',
     ts: dt ? toISO(year(dt[3]), +dt[2], +dt[1], +dt[4], +dt[5], +(dt[6] || 0), isPP) : dOnly ? toISO(year(dOnly[3]), +dOnly[2], +dOnly[1]) : new Date().toISOString(),
     utcAdjusted: !!(dt && isPP), receipt: true,
@@ -74,7 +87,7 @@ function parseReceipt(text, sparseText = '') {
   item.type = item.sign === '+' ? 'income' : 'expense';
   classify(item); if (own) { item.kind = 'own_transfer'; item.type = 'transfer'; }
   item.description = describe(item);
-  const hintFrom = enviada ? cuentas[0] : recibida ? cuentas[1] || cuentas[0] : isPP ? 'Personal Pay' : '';
+  const hintFrom = enviada ? cuentas[0] : cuentas[1] || cuentas[0];
   return { receipt: true, accountHint: hintFrom || (isPP ? 'Personal Pay' : ''), items: [item] };
 }
 
@@ -96,7 +109,7 @@ function parseList(text) {
       if (dm) { date = dm; sub = L[k].replace(DATE, '').replace(/^[^\p{L}]{1,3}\s+/u, '').trim(); break; }
     }
     if (!date) continue; // sin fecha: no es un movimiento (p. ej. saldo)
-    const sign = am[1] ? (am[1] === '+' ? '+' : '-') : /recibid|rendimiento|ingreso|cobro|acredit/i.test(title) ? '+' : '-';
+    const sign = am[1] ? (am[1] === '+' ? '+' : '-') : INCOMING.test(title) || /rendimiento|ingreso|cobro|acredit/i.test(title) ? '+' : '-';
     const item = { amount: cents(am[2]), sign, title, sub, ts: toISO(year(date[3]), +date[2], +date[1]), method: /compra/i.test(title) ? methodFrom(sub) : 'Transferencia', counterparty: '', receipt: false };
     const cp = sub.match(/^A\s+(.{3,})$/); if (cp && /transferencia/i.test(title)) item.counterparty = cp[1].trim();
     const fr = sub.match(/^De\s+(.{3,})$/); if (fr && /transferencia/i.test(title)) item.counterparty = fr[1].trim();
@@ -108,8 +121,8 @@ function parseList(text) {
 }
 
 /** Punto de entrada. sparseText es una segunda lectura (modo disperso) usada si al comprobante le falta el importe. */
-export function parseScreenText(text, sparseText = '') {
-  if (isReceipt(text)) return parseReceipt(text, sparseText);
+export function parseScreenText(text, sparseText = '', opts = {}) {
+  if (isReceipt(text)) return parseReceipt(text, sparseText, opts);
   const items = parseList(text);
   const hint = /actividad|personal pay|con dinero/i.test(text) ? 'Personal Pay' : /ctas propias|transferencia a terceros|movimientos/i.test(text) ? 'Galicia' : '';
   return { receipt: false, accountHint: hint, items };
@@ -177,10 +190,10 @@ export function mergeReadings(a, b) {
   return out.sort((x, y) => y.ts.localeCompare(x.ts));
 }
 /** Lee dos textos OCR (modo normal y disperso) de una misma imagen. */
-export function parseReadings(textA, textB = '') {
-  const A = parseScreenText(textA, textB);
+export function parseReadings(textA, textB = '', opts = {}) {
+  const A = parseScreenText(textA, textB, opts);
   if (A.receipt) return A;
-  const B = textB ? parseScreenText(textB) : { items: [] };
+  const B = textB ? parseScreenText(textB, '', opts) : { items: [] };
   return { ...A, accountHint: A.accountHint || B.accountHint, items: mergeReadings(A.items, B.items) };
 }
 

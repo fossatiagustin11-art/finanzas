@@ -103,3 +103,20 @@ test('ruleKey ignora prefijos genéricos', () => {
   assert.equal(E.ruleKey('Transferencia a terceros'), '');
   assert.equal(E.ruleKey('Transferencia a Juana Perez Ejemplo'), 'juana perez');
 });
+
+const RECIBIDA = (title) => `${title}\n$ 15.000\n05/12/2026 - 10:15 h\nDe:\nJuana Remitente Ejemplo\nCuenta en Otra Entidad\nPara:\nPedro Destinatario Ejemplo\nCuenta en Banco Galicia\nConcepto\nVarios\nN* de operación\n12345678901`;
+test('transferencia recibida: varias redacciones entran como ingreso', () => {
+  for (const t of ['Transferencia recibida', 'Recibiste una transferencia', 'Te transfirieron dinero', 'Dinero recibido']) {
+    const i = S.parseScreenText(RECIBIDA(t)).items[0];
+    assert.equal(i.sign, '+', t); assert.equal(i.type, 'income', t); assert.equal(i.description, 'Transferencia de Juana Remitente Ejemplo', t);
+  }
+});
+test('comprobante sin palabras claras: usa tu nombre aprendido o avisa que no está seguro', () => {
+  const txt = RECIBIDA('Comprobante de transferencia');
+  const a = S.parseScreenText(txt, '', { myNames: ['pedro destinatario ejemplo'] }).items[0]; assert.equal(a.sign, '+'); assert.equal(a.uncertain, false);
+  const b = S.parseScreenText(txt, '', { myNames: ['Juana Remitente Ejemplo'] }).items[0]; assert.equal(b.sign, '-');
+  const c = S.parseScreenText(txt).items[0]; assert.equal(c.uncertain, true);
+});
+test('el hint de cuenta de una transferencia recibida es la cuenta de destino', () => {
+  assert.match(S.parseScreenText(RECIBIDA('Transferencia recibida')).accountHint, /Galicia/);
+});

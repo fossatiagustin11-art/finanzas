@@ -49,7 +49,7 @@ async function readImages(files, onStatus) {
       const a = (await worker.recognize(img)).data.text;
       await worker.setParameters({ tessedit_pageseg_mode: T.PSM.SPARSE_TEXT });
       const b = (await worker.recognize(img)).data.text;
-      const parsed = S.parseReadings(a, b); let text = a + '\n' + b;
+      const parsed = S.parseReadings(a, b, { myNames: ctx.state.settings.myNames || [] }); let text = a + '\n' + b;
       if (!parsed.items.length) { // quizá sea una pantalla de saldo (texto claro sobre color): tercera lectura invertida
         onStatus(`Captura ${i + 1} de ${files.length}: probando otra lectura…`);
         await worker.setParameters({ tessedit_pageseg_mode: T.PSM.AUTO });
@@ -131,6 +131,14 @@ export function escanear() {
   view.querySelectorAll('[data-cat]').forEach((el) => el.onchange = () => { const [gi, ci] = el.dataset.cat.split('.'); const c = groups[+gi].items[+ci]; c.categoryId = el.value; c.touched = true; c.confidence = 1; });
   view.querySelectorAll('[data-dest]').forEach((el) => el.onchange = () => { const [gi, ci] = el.dataset.dest.split('.'); groups[+gi].items[+ci].destId = el.value; });
   view.querySelectorAll('[data-desc]').forEach((el) => el.onchange = () => { const [gi, ci] = el.dataset.desc.split('.'); groups[+gi].items[+ci].item.description = el.value; });
+  view.querySelectorAll('[data-flip]').forEach((el) => el.onclick = () => {
+    const [gi, ci] = el.dataset.flip.split('.'); const g = groups[+gi], c = g.items[+ci], it = c.item;
+    it.sign = it.sign === '+' ? '-' : '+'; it.uncertain = false;
+    if (it.type !== 'transfer') { it.type = it.sign === '+' ? 'income' : 'expense'; const cat = E.categorize({ description: it.description, type: it.type }, ctx.state.rules, ctx.state.settings); c.categoryId = cat.categoryId; c.confidence = cat.confidence; c.touched = false; }
+    else c.destId = defaultDest(c, g.accountId);
+    if (it.receipt && /^Transferencia (a|de) /i.test(it.description)) { const cp = it.sign === '+' ? it.fromName : it.toName; if (cp) it.description = `Transferencia ${it.sign === '+' ? 'de' : 'a'} ${cp}`; }
+    escanear();
+  });
   $('#cancel').onclick = () => { groups = []; balances = []; location.hash = '#/'; };
   if ($('#save')) $('#save').onclick = save;
   bindBalances();
@@ -188,7 +196,8 @@ function row(g, gi, c, ci) {
   return `<div style="padding:12px 0;border-bottom:1px solid var(--line);${dim ? 'opacity:.6' : ''}">
   <div style="display:flex;gap:10px;align-items:center"><input type="checkbox" style="width:22px;height:22px" data-chk="${id}" ${c.include ? 'checked' : ''}>
   <input value="${esc(it.description)}" data-desc="${id}" style="padding:8px;flex:1;min-width:0"><span class="amt ${it.sign === '+' ? 'inc' : 'exp'}">${sign}${money(it.amount, true)}</span></div>
-  <small class="muted">${fmtD(it.ts)}${it.receipt ? ' · comprobante' : ''}${it.externalId ? ` · op. ${esc(it.externalId)}` : ''}${it.utcAdjusted ? ' · hora ajustada' : ''}${c.single ? ' · ⚠️ verificá el importe' : ''}${c.note ? ` · ${esc(c.note)}` : ''}</small>
+  <small class="muted">${fmtD(it.ts)}${it.receipt ? ' · comprobante' : ''}${it.externalId ? ` · op. ${esc(it.externalId)}` : ''}${it.utcAdjusted ? ' · hora ajustada' : ''}${c.single ? ' · ⚠️ verificá el importe' : ''}${it.uncertain ? ' · ⚠️ ¿entró o salió plata? Revisá' : ''}${c.note ? ` · ${esc(c.note)}` : ''}</small>
+  <div style="margin-top:6px"><button type="button" class="sm sec" data-flip="${id}">⇄ ${it.type === 'transfer' ? 'Cambiar sentido' : it.sign === '+' ? 'No, es un gasto' : 'No, es un ingreso'}</button></div>
   ${it.type === 'transfer' ? `<div style="margin-top:6px"><small class="muted">${lbl}</small><select data-dest="${id}" style="padding:8px"><option value="">— elegir —</option>${destList.map((a) => `<option value="${a.id}" ${a.id === c.destId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>`
     : `<select data-cat="${id}" style="padding:8px;margin-top:6px">${catOpts}</select>${c.confidence < E.CONFIDENCE_THRESHOLD ? '<small class="muted"> ¿Qué categoría es? Lo recuerdo para la próxima.</small>' : ''}`}</div>`;
 }
@@ -212,6 +221,7 @@ async function save() {
       tx = { ...base, type: it.type, accountId: g.accountId, toAccountId: null, categoryId: c.categoryId, status: c.confidence >= E.CONFIDENCE_THRESHOLD ? 'verified' : 'review' };
       if (c.touched) { const key = E.ruleKey(it.description); if (key.length > 2) await DB.put('rules', { id: key, keyword: key, categoryId: c.categoryId }); }
     }
+    if (it.receipt && !it.kind) { const me = it.sign === '-' ? it.fromName : it.toName; const mine = ctx.state.settings.myNames || []; if (me && !mine.some((x) => norm(x) === norm(me))) { mine.push(me); ctx.state.settings.myNames = mine; await DB.setSetting('myNames', mine); } }
     if (tx.status === 'review') review++;
     await DB.put('transactions', tx); n++;
   }
@@ -222,7 +232,7 @@ async function save() {
 function ingestText(name, text) {
   if (S.isQuick(text)) { for (const g of S.parseQuick(text).groups) addGroup(`${name}${g.hint ? ' · ' + g.hint : ''}`, { items: g.items, accountHint: g.hint }); return null; }
   const first = text.split('\n')[0] || '';
-  if (/\d{2}\/\d{2}\/\d{2,4}/.test(text) && /\$/.test(text) && first.split(/[;,\t]/).length < 3) { addGroup(name, S.parseReadings(text)); return null; }
+  if (/\d{2}\/\d{2}\/\d{2,4}/.test(text) && /\$/.test(text) && first.split(/[;,\t]/).length < 3) { addGroup(name, S.parseReadings(text, '', { myNames: ctx.state.settings.myNames || [] })); return null; }
   const r = S.parseCSV(text);
   if (r.error) return `${name}: ${r.error} Columnas que vi: ${(r.headers || []).join(' | ')}. Mandame una muestra y lo adapto.`;
   r.items.forEach((i) => (i.csv = true)); addGroup(name, { items: r.items, accountHint: '' }); return null;
