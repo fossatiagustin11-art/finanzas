@@ -11,6 +11,11 @@ await p.setInputFiles('#file', [`${dir}/bal_galicia.png`, `${dir}/bal_pp.png`]);
 const chips = await p.evaluate(() => [...document.querySelectorAll('[data-chip]')].map((e) => e.textContent)); console.log(chips);
 const accs = await p.evaluate(() => [0, 1].map((i) => document.querySelector(`#balacc-${i}`)?.selectedOptions[0].text)); console.log(accs);
 assert.ok(chips.some((c) => /258\.113/.test(c)));
-await p.click('[data-chip$=".25811300"]'); await p.fill('#bal-0', '258113,45'); await p.click('[data-setbal="0"]'); await p.waitForTimeout(500);
+await p.click('[data-chip$=".25811300"]');
+const cmp0 = await p.textContent('#cmp-0'); console.log(cmp0); assert.match(cmp0, /No coincide/);
+await p.fill('#bal-0', '258113,45'); await p.click('[data-setbal="0"]'); await p.waitForTimeout(500);
 const bal = await p.evaluate(async () => { const e = await import('./js/engine.js'); const s = window.__app.state; const a = s.accounts.find((x) => /Galicia/.test(x.name)); return e.balances(s.accounts, s.txs)[a.id]; });
-assert.equal(bal, 25811345); assert.deepEqual(errs, []); console.log('E2E5 OK', accs); await b.close();
+assert.equal(bal, 25811345);
+// verificar de nuevo: ahora debe coincidir
+await p.click('#cancel'); await p.goto(base + '#/escanear'); await p.waitForSelector('#file', { state: 'attached' }); await p.setInputFiles('#file', [`${dir}/bal_galicia.png`]); await p.waitForSelector('[data-setbal]', { timeout: 150000 });
+await p.waitForFunction(() => /Coincide/.test(document.querySelector('#cmp-0').textContent), null, { timeout: 5000 }); console.log('verifica OK'); assert.deepEqual(errs, []); console.log('E2E5 OK', accs); await b.close();

@@ -140,18 +140,39 @@ function balCard(b, bi) {
   const accs = ctx.state.accounts, h = norm(b.hint), sel = accs.find((a) => h && (norm(a.name).includes(h) || h.includes(norm(a.name))))?.id || accs[0]?.id;
   return `<h2>${esc(b.name)}</h2><div class="card"><p style="margin-top:0">No hay movimientos acá: parece una pantalla de <b>saldo</b>. Tocá el importe que es el saldo de la cuenta:</p>
   <div class="chips" style="flex-wrap:wrap;margin:0 0 10px">${b.amounts.map((a) => `<button type="button" data-chip="${bi}.${a}">${fmtAmt(a)}</button>`).join('')}</div>
-  <label style="margin-top:0">Saldo real de la cuenta</label><input id="bal-${bi}" inputmode="decimal" placeholder="$ 0,00">
+  <label style="margin-top:0">Saldo que muestra la captura</label><input id="bal-${bi}" inputmode="decimal" placeholder="$ 0,00">
   <p class="muted" style="margin:6px 4px"><small>Los centavitos chicos a veces no se leen: corregí el número si hace falta.</small></p>
   <label>Cuenta</label><select id="balacc-${bi}">${accs.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
-  <div style="display:flex;gap:10px;margin-top:14px"><button type="button" style="flex:1" data-setbal="${bi}">Ajustar saldo</button><button type="button" class="sec" data-skipbal="${bi}">Descartar</button></div></div>`;
+  <div id="cmp-${bi}" class="banner" style="margin:14px 0 0;display:block"></div>
+  <div style="display:flex;gap:10px;margin-top:14px"><button type="button" style="flex:1" data-setbal="${bi}" id="setbtn-${bi}">Ajustar saldo</button><button type="button" class="sec" data-skipbal="${bi}">Descartar</button></div></div>`;
+}
+function updateCmp(bi) {
+  const box = $(`#cmp-${bi}`); if (!box) return;
+  const acc = ctx.state.accounts.find((a) => a.id === $(`#balacc-${bi}`).value), cur = E.balances(ctx.state.accounts, ctx.state.txs)[acc.id] || 0;
+  const target = E.parseMoney($(`#bal-${bi}`).value), btn = $(`#setbtn-${bi}`);
+  box.className = 'banner'; box.style.display = 'block';
+  if (!(target >= 0)) { box.innerHTML = `En la app, <b>${esc(acc.name)}</b> tiene <b>${money(cur, true)}</b>. Elegí el importe de la captura para compararlo.`; btn.textContent = 'Ajustar saldo'; return; }
+  const diff = target - cur;
+  if (Math.abs(diff) < 100) { box.innerHTML = `✔ <b>Coincide</b>: la app tiene ${money(cur, true)} y la captura ${money(target, true)} (centavos aparte).`; btn.textContent = 'Todo bien'; btn.dataset.ok = '1'; return; }
+  btn.dataset.ok = ''; btn.textContent = cur === 0 && acc.initialBalance === 0 ? 'Cargar este saldo' : 'Ajustar saldo en la app';
+  box.classList.add('alert');
+  box.innerHTML = `⚠️ <b>No coincide.</b> En la app: ${money(cur, true)} · En la captura: ${money(target, true)}<br>Diferencia: <b>${diff > 0 ? '+' : '−'}${money(Math.abs(diff), true)}</b>${diff < 0 ? ' (la app tiene de más: puede faltar cargar un gasto)' : ' (a la app le falta plata: puede faltar un ingreso)'}. Si el saldo de la captura es el real, ajustá.`;
 }
 function bindBalances() {
   const { view } = ctx;
-  view.querySelectorAll('[data-chip]').forEach((el) => el.onclick = () => { const [bi, a] = el.dataset.chip.split('.'); $(`#bal-${bi}`).value = (+a / 100).toString().replace('.', ','); });
+  balances.forEach((b, bi) => {
+    const accEl = $(`#balacc-${bi}`); if (!accEl) return;
+    const cur = E.balances(ctx.state.accounts, ctx.state.txs)[accEl.value] || 0;
+    const near = [...b.amounts].sort((x, y) => Math.abs(x - cur) - Math.abs(y - cur))[0];
+    if (cur > 0 && near && Math.abs(near - cur) / cur < 0.25) $(`#bal-${bi}`).value = (near / 100).toString().replace('.', ',');
+    accEl.onchange = () => updateCmp(bi); $(`#bal-${bi}`).oninput = () => updateCmp(bi); updateCmp(bi);
+  });
+  view.querySelectorAll('[data-chip]').forEach((el) => el.onclick = () => { const [bi, a] = el.dataset.chip.split('.'); $(`#bal-${bi}`).value = (+a / 100).toString().replace('.', ','); updateCmp(+bi); });
   view.querySelectorAll('[data-skipbal]').forEach((el) => el.onclick = () => { balances.splice(+el.dataset.skipbal, 1); escanear(); });
   view.querySelectorAll('[data-setbal]').forEach((el) => el.onclick = async () => {
     const bi = +el.dataset.setbal, target = E.parseMoney($(`#bal-${bi}`).value);
     if (!(target >= 0)) return ctx.toast('Elegí o escribí el saldo');
+    if (el.dataset.ok) { balances.splice(bi, 1); ctx.toast('Saldo verificado ✔'); if (balances.length || groups.length) escanear(); else location.hash = '#/'; return; }
     const acc = ctx.state.accounts.find((a) => a.id === $(`#balacc-${bi}`).value), cur = E.balances(ctx.state.accounts, ctx.state.txs)[acc.id] || 0;
     if (!confirm(`Saldo actual en la app: ${money(cur, true)}. ¿Ajustar "${acc.name}" a ${money(target, true)}?`)) return;
     await DB.put('accounts', { ...acc, initialBalance: acc.initialBalance + (target - cur) });
