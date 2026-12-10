@@ -120,3 +120,20 @@ test('comprobante sin palabras claras: usa tu nombre aprendido o avisa que no es
 test('el hint de cuenta de una transferencia recibida es la cuenta de destino', () => {
   assert.match(S.parseScreenText(RECIBIDA('Transferencia recibida')).accountHint, /Galicia/);
 });
+
+test('frases de ingreso del usuario y notificaciones', () => {
+  const frases = ['Juana Ejemplo te envió dinero $ 5.000', 'Ingresó dinero a tu cuenta $ 5.000', 'Transferencia recibida $ 5.000', 'Cobraste tu sueldo $ 5.000', 'Transfere recibida $ 5.000'];
+  for (const f of frases) {
+    const i = S.parseScreenText(f, '', { allowUndated: true }).items[0];
+    assert.equal(i.sign, '+', f); assert.equal(i.type, 'income', f); assert.equal(i.amount, 500000, f);
+  }
+  const s = S.parseScreenText('Cobraste tu sueldo $ 800.000', '', { allowUndated: true }).items[0]; assert.equal(s.catHint, 'sueldo');
+  assert.equal(S.parseScreenText('Juana Ejemplo te envió dinero $ 5.000', '', { allowUndated: true }).items[0].description, 'Transferencia de Juana Ejemplo');
+  // sin allowUndated (captura de saldo) no inventa movimientos
+  assert.equal(S.parseScreenText('Pesos $ 26.501').items.length, 0);
+});
+test('comprobante con frase propia gana sobre palabras de egreso', () => {
+  const txt = 'Comprobante enviado por el banco\n$ 3.000\n01/12/2026 - 10:00 h\nDe:\nA B\nPara:\nC D\nN* de operación\n12345678';
+  assert.equal(S.parseScreenText(txt).items[0].sign, '-');
+  assert.equal(S.parseScreenText(txt, '', { incomeWords: ['comprobante enviado'] }).items[0].sign, '+');
+});

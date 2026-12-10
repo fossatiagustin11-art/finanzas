@@ -19,6 +19,7 @@ function classify(item) {
   if (/rendimiento/.test(t)) { item.kind = 'yield'; item.type = 'income'; }
   else if (/ctas propias|cuentas propias|entre cuentas|cuenta propia/.test(t)) item.kind = 'own_transfer';
   else if (/suscripcion|rescate|fima|fci\b|fondo comun|plazo fijo/.test(t) && /fima|fci|fondo|plazo fijo/.test(t)) item.kind = item.sign === '+' ? 'invest_out' : 'invest_in';
+  if (item.type === 'income' && SALARY_RE.test(t)) item.catHint = 'sueldo';
   if (item.kind === 'own_transfer' || item.kind === 'invest_in' || item.kind === 'invest_out') item.type = 'transfer';
   return item;
 }
@@ -37,6 +38,8 @@ function describe(item) {
   const m = t.match(/^compra en\s+(.+)/i);
   if (m) return m[1];
   if (/^transferencia (enviada|a terceros)$/i.test(t) && item.counterparty) return `Transferencia a ${item.counterparty}`;
+  const who = t.match(/^(.{2,40}?)\s+te\s+(?:envi|transfiri|deposit|pag|mand)\w*/i);
+  if (who && item.sign === '+') return `Transferencia de ${who[1].trim()}`;
   if (/^transferencia recibida$/i.test(t) && item.counterparty) return `Transferencia de ${item.counterparty}`;
   return t;
 }
@@ -44,8 +47,22 @@ function describe(item) {
 /** ¿Es un comprobante individual (un solo movimiento, con N° de operación)? */
 export const isReceipt = (text) => /n.{0,2}\s*de\s+operaci[oó]n/i.test(text);
 
-const INCOMING = /recibid[ao]|recibiste|te (transfirieron|enviaron|depositaron|acreditaron|pagaron)|acreditad[ao]|ingreso de dinero|dinero (recibido|ingresado)|dep[oó]sito recibido|transferencia de\b|cobro/i;
-const OUTGOING = /enviad[ao]|enviaste|transferiste|pagaste|pago (realizado|enviado)|compra en|d[eé]bito|retiro/i;
+// Frases que significan que ENTRÓ plata (texto normalizado: minúsculas, sin tildes). Se pueden sumar las tuyas en Ajustes.
+const INCOMING_PHRASES = [
+  /\bte (envio|envia|enviaron|transfirio|transfirieron|deposito|depositaron|acredito|acreditaron|mando|mandaron|pago|pagaron)\b/,
+  /\bingres\w* (de )?(dinero|plata)|dinero (ingresado|recibido|acreditado)|ingres\w* .{0,25}(a|en) (tu|su) cuenta|(a|en) tu cuenta/,
+  /transfer\w* (recibid|entrante)|recibiste|recibid[ao]|acreditad[ao]|acreditacion/,
+  /\bcobraste\b|cobro de sueldo|sueldo acreditado|haberes|dep[o]sito recibido|deposito recibido|transferencia de\b|\bcobro\b/,
+];
+const OUTGOING_RE = /enviad[ao]|enviaste|transferiste|pagaste|pago (realizado|enviado)|compra en|debito|retiro/;
+const SALARY_RE = /sueldo|haberes|salario|nomina|remuneracion/;
+/** ¿El texto indica que entró plata? extra = tus frases (Ajustes), siempre ganan. */
+export function incomingMatch(text, extra = []) {
+  const t = normalize(text);
+  if (extra.some((w) => w && t.includes(normalize(w)))) return 'strong';
+  return INCOMING_PHRASES.some((r) => r.test(t)) ? 'normal' : '';
+}
+const outgoingMatch = (text) => OUTGOING_RE.test(normalize(text));
 
 function parseReceipt(text, sparseText = '', opts = {}) {
   const L = lines(text);
@@ -64,10 +81,11 @@ function parseReceipt(text, sparseText = '', opts = {}) {
   const fromName = nextAfter('De:').replace(/\s+/g, ' ').trim(), toName = nextAfter('Para:').replace(/\s+/g, ' ').trim();
   // ¿entró o salió plata? primero por las palabras del encabezado, después por tu nombre aprendido
   const top = L.slice(0, 8).join(' ');
-  const inc = INCOMING.test(top), out = OUTGOING.test(top) || !!compra;
+  const im = incomingMatch(top, opts.incomeWords), inc = !!im, out = outgoingMatch(top) || !!compra;
   const mine = (opts.myNames || []).map(normalize);
   let sign = '-', uncertain = false;
-  if (inc && !out) sign = '+';
+  if (im === 'strong') sign = '+';
+  else if (inc && !out) sign = '+';
   else if (out && !inc) sign = '-';
   else if (mine.includes(normalize(toName)) && !mine.includes(normalize(fromName))) sign = '+';
   else if (mine.includes(normalize(fromName)) && !mine.includes(normalize(toName))) sign = '-';
@@ -92,7 +110,7 @@ function parseReceipt(text, sparseText = '', opts = {}) {
 }
 
 /** Lista de movimientos (pantallas "Movimientos" / "Actividad"). */
-function parseList(text) {
+function parseList(text, opts = {}) {
   const L = lines(text), items = [];
   for (let i = 0; i < L.length; i++) {
     const am = L[i].match(AMOUNT); if (!am) continue;
@@ -108,9 +126,9 @@ function parseList(text) {
       const dm = L[k].match(DATE);
       if (dm) { date = dm; sub = L[k].replace(DATE, '').replace(/^[^\p{L}]{1,3}\s+/u, '').trim(); break; }
     }
-    if (!date) continue; // sin fecha: no es un movimiento (p. ej. saldo)
-    const sign = am[1] ? (am[1] === '+' ? '+' : '-') : INCOMING.test(title) || /rendimiento|ingreso|cobro|acredit/i.test(title) ? '+' : '-';
-    const item = { amount: cents(am[2]), sign, title, sub, ts: toISO(year(date[3]), +date[2], +date[1]), method: /compra/i.test(title) ? methodFrom(sub) : 'Transferencia', counterparty: '', receipt: false };
+    if (!date && !opts.allowUndated) continue; // sin fecha: no es un movimiento (p. ej. saldo)
+    const sign = am[1] ? (am[1] === '+' ? '+' : '-') : incomingMatch(`${title} ${sub}`, opts.incomeWords) || /rendimiento|ingreso|cobro|acredit/i.test(title) ? '+' : '-';
+    const item = { amount: cents(am[2]), sign, title, sub, ts: date ? toISO(year(date[3]), +date[2], +date[1]) : new Date().toISOString(), method: /compra/i.test(title) ? methodFrom(sub) : 'Transferencia', counterparty: '', receipt: false };
     const cp = sub.match(/^A\s+(.{3,})$/); if (cp && /transferencia/i.test(title)) item.counterparty = cp[1].trim();
     const fr = sub.match(/^De\s+(.{3,})$/); if (fr && /transferencia/i.test(title)) item.counterparty = fr[1].trim();
     item.type = sign === '+' ? 'income' : 'expense';
@@ -123,7 +141,7 @@ function parseList(text) {
 /** Punto de entrada. sparseText es una segunda lectura (modo disperso) usada si al comprobante le falta el importe. */
 export function parseScreenText(text, sparseText = '', opts = {}) {
   if (isReceipt(text)) return parseReceipt(text, sparseText, opts);
-  const items = parseList(text);
+  const items = parseList(text, opts);
   const hint = /actividad|personal pay|con dinero/i.test(text) ? 'Personal Pay' : /ctas propias|transferencia a terceros|movimientos/i.test(text) ? 'Galicia' : '';
   return { receipt: false, accountHint: hint, items };
 }

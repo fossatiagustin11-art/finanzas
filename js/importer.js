@@ -50,7 +50,7 @@ async function readImages(files, onStatus) {
       const a = (await worker.recognize(img)).data.text;
       await worker.setParameters({ tessedit_pageseg_mode: T.PSM.SPARSE_TEXT });
       const b = (await worker.recognize(img)).data.text;
-      const parsed = S.parseReadings(a, b, { myNames: ctx.state.settings.myNames || [] }); let text = a + '\n' + b;
+      const parsed = S.parseReadings(a, b, scanOpts()); let text = a + '\n' + b;
       if (!parsed.items.length) { // quizá sea una pantalla de saldo (texto claro sobre color): tercera lectura invertida
         onStatus(`Captura ${i + 1} de ${files.length}: probando otra lectura…`);
         await worker.setParameters({ tessedit_pageseg_mode: T.PSM.AUTO });
@@ -64,6 +64,7 @@ async function readImages(files, onStatus) {
 
 // ---------- candidatos ----------
 const norm = E.normalize;
+const scanOpts = (extra = {}) => ({ myNames: ctx.state.settings.myNames || [], incomeWords: ctx.state.settings.incomeWords || [], ...extra });
 function matchAccount(hint) {
   if (!hint) return null;
   const h = norm(hint);
@@ -76,7 +77,7 @@ function defaultDest(c, accountId) {
 }
 function makeCandidate(item, accountId) {
   const type = item.type;
-  const cat = type === 'transfer' ? { categoryId: null, confidence: 1 } : E.categorize({ description: item.description, type }, ctx.state.rules, ctx.state.settings);
+  const cat = type === 'transfer' ? { categoryId: null, confidence: 1 } : item.catHint ? { categoryId: item.catHint, confidence: 0.9 } : E.categorize({ description: item.description, type }, ctx.state.rules, ctx.state.settings);
   return { item, include: true, categoryId: cat.categoryId, confidence: cat.confidence, touched: false, destId: type === 'transfer' ? defaultDest({ item }, accountId) : '', note: '' };
 }
 function addGroup(name, parsed) {
@@ -231,10 +232,10 @@ async function save() {
   location.hash = review ? '#/movimientos?f=review' : '#/';
 }
 
-function ingestText(name, text) {
+function ingestText(name, text, pasted = false) {
   if (S.isQuick(text)) { for (const g of S.parseQuick(text).groups) addGroup(`${name}${g.hint ? ' · ' + g.hint : ''}`, { items: g.items, accountHint: g.hint }); return null; }
   const first = text.split('\n')[0] || '';
-  if (/\d{2}\/\d{2}\/\d{2,4}/.test(text) && /\$/.test(text) && first.split(/[;,\t]/).length < 3) { addGroup(name, S.parseReadings(text, '', { myNames: ctx.state.settings.myNames || [] })); return null; }
+  if (/\$/.test(text) && (pasted || /\d{2}\/\d{2}\/\d{2,4}/.test(text)) && first.split(/[;,\t]/).length < 3) { addGroup(name, S.parseReadings(text, '', scanOpts({ allowUndated: true }))); return null; }
   const r = S.parseCSV(text);
   if (r.error) return `${name}: ${r.error} Columnas que vi: ${(r.headers || []).join(' | ')}. Mandame una muestra y lo adapto.`;
   r.items.forEach((i) => (i.csv = true)); addGroup(name, { items: r.items, accountHint: '' }); return null;
@@ -246,7 +247,7 @@ export function pegar() {
   <button id="clip" style="width:100%">📋 Leer del portapapeles</button>
   <label>…o pegalo a mano</label><textarea id="txt" rows="5" style="width:100%;font:inherit;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px" placeholder="FIN|gasto|1500|Kiosco|Efectivo|2026-12-10 14:30"></textarea>
   <button class="sec" id="go" style="width:100%;margin-top:10px">Procesar</button><p id="status" class="muted"></p></div>`;
-  const proc = (t) => { const err = ingestText('Pegado', t); if (err) $('#status').textContent = err; else if (!groups.length || !groups.some((g) => g.items.length)) { groups = []; $('#status').textContent = 'No encontré movimientos en ese texto.'; } else escanear(); };
+  const proc = (t) => { const err = ingestText('Pegado', t, true); if (err) $('#status').textContent = err; else if (!groups.length || !groups.some((g) => g.items.length)) { groups = []; $('#status').textContent = 'No encontré movimientos en ese texto.'; } else escanear(); };
   $('#go').onclick = () => proc($('#txt').value);
   $('#clip').onclick = async () => { try { const t = await navigator.clipboard.readText(); $('#txt').value = t; if (t.trim()) proc(t); else $('#status').textContent = 'El portapapeles está vacío.'; } catch { $('#status').textContent = 'iOS no me dejó leer el portapapeles. Mantené apretado en el cuadro de abajo y tocá Pegar.'; } };
 }
