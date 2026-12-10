@@ -5,7 +5,7 @@ import * as S from './scan.js';
 import { money, esc } from './format.js';
 
 const $ = (s, r = document) => r.querySelector(s);
-let ctx, groups = [], busy = false;
+let ctx, groups = [], balances = [], busy = false;
 export const init = (c) => { ctx = c; };
 const dayDiff = (a, b) => Math.abs(Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10))) / 864e5;
 const fmtD = (iso) => new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: 'short' });
@@ -28,6 +28,13 @@ async function downscale(file, maxW = 1700) {
     return await new Promise((r) => c.toBlob(r, 'image/png'));
   } catch { return file; }
 }
+async function inverted(file) {
+  const bmp = await createImageBitmap(file), c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+  const x = c.getContext('2d'); x.drawImage(bmp, 0, 0); const d = x.getImageData(0, 0, c.width, c.height), px = d.data;
+  for (let i = 0; i < px.length; i += 4) { const g = 255 - (px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11); px[i] = px[i + 1] = px[i + 2] = g; }
+  x.putImageData(d, 0, 0); return await new Promise((r) => c.toBlob(r, 'image/png'));
+}
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 async function readImages(files, onStatus) {
   const T = await loadTesseract(), base = new URL('../vendor/ocr/', import.meta.url).href;
   onStatus('Preparando el lector (la primera vez tarda unos segundos)…');
@@ -42,7 +49,13 @@ async function readImages(files, onStatus) {
       const a = (await worker.recognize(img)).data.text;
       await worker.setParameters({ tessedit_pageseg_mode: T.PSM.SPARSE_TEXT });
       const b = (await worker.recognize(img)).data.text;
-      out.push({ name: files[i].name, parsed: S.parseReadings(a, b) });
+      const parsed = S.parseReadings(a, b); let text = a + '\n' + b;
+      if (!parsed.items.length) { // quizá sea una pantalla de saldo (texto claro sobre color): tercera lectura invertida
+        onStatus(`Captura ${i + 1} de ${files.length}: probando otra lectura…`);
+        await worker.setParameters({ tessedit_pageseg_mode: T.PSM.AUTO });
+        try { text += '\n' + (await worker.recognize(await inverted(img))).data.text; } catch { /* sigue con lo leído */ }
+      }
+      out.push({ name: files[i].name, parsed, text });
     }
   } finally { await worker.terminate(); }
   return out;
@@ -94,31 +107,56 @@ function markDuplicates() {
 // ---------- vista ----------
 export function escanear() {
   const { view } = ctx;
-  if (!groups.length) {
+  if (!groups.length && !balances.length) {
     view.innerHTML = `<h1>Escanear o importar</h1>
     <div class="card"><p style="margin-top:0">Elegí <b>capturas de pantalla o comprobantes</b> (de Galicia, Personal Pay u otra app) o un archivo <b>CSV</b>.</p>
     <p class="muted"><small>🔒 El texto se lee en tu iPhone. Las imágenes no se suben a ningún servidor.</small></p>
     <label class="btn" style="display:block;text-align:center;margin-top:12px">📷 Elegir imágenes o CSV<input id="file" type="file" multiple accept="image/*,.csv,text/csv,text/plain" hidden></label>
     <p id="status" class="muted" style="margin-top:14px"></p></div>
     <p class="muted"><small>Consejos: sacá la captura con la lista completa de movimientos; no hace falta recortar. Los comprobantes individuales traen número de operación y hora exacta, así que son los más precisos. Para Excel: abrilo y guardalo como CSV.</small></p>`;
-    $('#file').onchange = (e) => run([...e.target.files]);
+    $('#file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; run(f); };
     return;
   }
   markDuplicates();
+  const balHTML = balances.map(balCard).join('');
   const accOpt = (sel, list) => list.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   const total = groups.reduce((n, g) => n + g.items.filter((c) => c.include).length, 0);
-  view.innerHTML = `<h1>Revisar movimientos</h1>` + groups.map((g, gi) => `<h2>${esc(g.name)}</h2>
+  view.innerHTML = `<h1>${groups.length ? 'Revisar movimientos' : 'Captura de saldo'}</h1>` + balHTML + groups.map((g, gi) => `<h2>${esc(g.name)}</h2>
   <div class="card"><label style="margin-top:0">Cuenta de estos movimientos</label><select data-g="${gi}" class="gacc">${accOpt(g.accountId, ctx.state.accounts)}</select>
   ${g.items.length ? g.items.map((c, ci) => row(g, gi, c, ci)).join('') : '<div class="empty">No encontré movimientos en esta imagen.<br><small>Probá con una captura más nítida o del listado completo.</small></div>'}</div>`).join('') +
-  `<div style="display:flex;gap:10px"><button id="save" style="flex:1" ${total ? '' : 'disabled'}>Guardar ${total} movimiento${total === 1 ? '' : 's'}</button><button class="sec" id="cancel">Cancelar</button></div>
-  <p class="muted"><small>Los marcados con ⚠️ se leyeron una sola vez: verificá el importe. Los que dicen "ya registrada" están desmarcados para no duplicar.</small></p>`;
+  (groups.length ? `<div style="display:flex;gap:10px"><button id="save" style="flex:1" ${total ? '' : 'disabled'}>Guardar ${total} movimiento${total === 1 ? '' : 's'}</button><button class="sec" id="cancel">Cancelar</button></div>
+  <p class="muted"><small>Los marcados con ⚠️ se leyeron una sola vez: verificá el importe. Los que dicen "ya registrada" están desmarcados para no duplicar.</small></p>` : '<button class="sec" id="cancel" style="width:100%">Listo</button>');
   view.querySelectorAll('.gacc').forEach((s) => s.onchange = () => { const g = groups[+s.dataset.g]; g.accountId = s.value; g.items.forEach((c) => { if (c.item.type === 'transfer') c.destId = defaultDest(c, g.accountId); }); escanear(); });
   view.querySelectorAll('[data-chk]').forEach((el) => el.onchange = () => { const [gi, ci] = el.dataset.chk.split('.'); groups[+gi].items[+ci].include = el.checked; escanear(); });
   view.querySelectorAll('[data-cat]').forEach((el) => el.onchange = () => { const [gi, ci] = el.dataset.cat.split('.'); const c = groups[+gi].items[+ci]; c.categoryId = el.value; c.touched = true; c.confidence = 1; });
   view.querySelectorAll('[data-dest]').forEach((el) => el.onchange = () => { const [gi, ci] = el.dataset.dest.split('.'); groups[+gi].items[+ci].destId = el.value; });
   view.querySelectorAll('[data-desc]').forEach((el) => el.onchange = () => { const [gi, ci] = el.dataset.desc.split('.'); groups[+gi].items[+ci].item.description = el.value; });
-  $('#cancel').onclick = () => { groups = []; location.hash = '#/'; };
-  $('#save').onclick = save;
+  $('#cancel').onclick = () => { groups = []; balances = []; location.hash = '#/'; };
+  if ($('#save')) $('#save').onclick = save;
+  bindBalances();
+}
+const fmtAmt = (c) => (c % 100 ? money(c, true) : money(c));
+function balCard(b, bi) {
+  const accs = ctx.state.accounts, h = norm(b.hint), sel = accs.find((a) => h && (norm(a.name).includes(h) || h.includes(norm(a.name))))?.id || accs[0]?.id;
+  return `<h2>${esc(b.name)}</h2><div class="card"><p style="margin-top:0">No hay movimientos acá: parece una pantalla de <b>saldo</b>. Tocá el importe que es el saldo de la cuenta:</p>
+  <div class="chips" style="flex-wrap:wrap;margin:0 0 10px">${b.amounts.map((a) => `<button type="button" data-chip="${bi}.${a}">${fmtAmt(a)}</button>`).join('')}</div>
+  <label style="margin-top:0">Saldo real de la cuenta</label><input id="bal-${bi}" inputmode="decimal" placeholder="$ 0,00">
+  <p class="muted" style="margin:6px 4px"><small>Los centavitos chicos a veces no se leen: corregí el número si hace falta.</small></p>
+  <label>Cuenta</label><select id="balacc-${bi}">${accs.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
+  <div style="display:flex;gap:10px;margin-top:14px"><button type="button" style="flex:1" data-setbal="${bi}">Ajustar saldo</button><button type="button" class="sec" data-skipbal="${bi}">Descartar</button></div></div>`;
+}
+function bindBalances() {
+  const { view } = ctx;
+  view.querySelectorAll('[data-chip]').forEach((el) => el.onclick = () => { const [bi, a] = el.dataset.chip.split('.'); $(`#bal-${bi}`).value = (+a / 100).toString().replace('.', ','); });
+  view.querySelectorAll('[data-skipbal]').forEach((el) => el.onclick = () => { balances.splice(+el.dataset.skipbal, 1); escanear(); });
+  view.querySelectorAll('[data-setbal]').forEach((el) => el.onclick = async () => {
+    const bi = +el.dataset.setbal, target = E.parseMoney($(`#bal-${bi}`).value);
+    if (!(target >= 0)) return ctx.toast('Elegí o escribí el saldo');
+    const acc = ctx.state.accounts.find((a) => a.id === $(`#balacc-${bi}`).value), cur = E.balances(ctx.state.accounts, ctx.state.txs)[acc.id] || 0;
+    if (!confirm(`Saldo actual en la app: ${money(cur, true)}. ¿Ajustar "${acc.name}" a ${money(target, true)}?`)) return;
+    await DB.put('accounts', { ...acc, initialBalance: acc.initialBalance + (target - cur) });
+    balances.splice(bi, 1); await ctx.refresh(); ctx.toast('Saldo ajustado ✔'); if (balances.length || groups.length) escanear(); else location.hash = '#/cuentas';
+  });
 }
 function row(g, gi, c, ci) {
   const it = c.item, id = `${gi}.${ci}`, dim = c.dup || c.superseded;
@@ -170,7 +208,7 @@ function ingestText(name, text) {
 }
 
 export function pegar() {
-  const { view } = ctx; groups = [];
+  const { view } = ctx; groups = []; balances = [];
   view.innerHTML = `<h1>Pegar movimiento</h1><div class="card"><p style="margin-top:0">Pegá acá lo que copió tu <b>Atajo de iOS</b> (líneas que empiezan con <code>FIN|</code>) o el texto de un comprobante.</p>
   <button id="clip" style="width:100%">📋 Leer del portapapeles</button>
   <label>…o pegalo a mano</label><textarea id="txt" rows="5" style="width:100%;font:inherit;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px" placeholder="FIN|gasto|1500|Kiosco|Efectivo|2026-12-10 14:30"></textarea>
@@ -186,8 +224,11 @@ async function run(files) {
   try {
     const imgs = files.filter((f) => f.type.startsWith('image/')), csvs = files.filter((f) => !f.type.startsWith('image/'));
     for (const f of csvs) { const err = ingestText(f.name, await f.text()); if (err) { say(err); if (!imgs.length && !groups.length) { busy = false; return; } } }
-    if (imgs.length) for (const r of await readImages(imgs, say)) addGroup(r.name, r.parsed);
-    if (!groups.length) { say('No pude leer movimientos.'); return; }
+    if (imgs.length) for (const r of await withTimeout(readImages(imgs, say), 180000, 'Tardó demasiado en leer. Probá con una captura por vez y con buena conexión la primera vez.')) {
+      if (r.parsed.items.length) addGroup(r.name, r.parsed);
+      else { const amounts = S.findAmounts(r.text); if (amounts.length) balances.push({ name: r.name, amounts: amounts.slice(0, 8), hint: S.balanceHint(r.text) }); else say(`${r.name}: no encontré texto ni importes. Probá con una captura más nítida.`); }
+    }
+    if (!groups.length && !balances.length) { if (!$('#status')?.textContent.includes('no encontré')) say('No encontré movimientos ni importes en esas imágenes.'); return; }
     escanear();
-  } catch (e) { say('Error: ' + e.message); } finally { busy = false; }
+  } catch (e) { say('No pude terminar de leer: ' + (e.message || e) + ' · Tocá Elegir de nuevo para reintentar.'); } finally { busy = false; }
 }

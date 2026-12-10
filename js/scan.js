@@ -202,3 +202,17 @@ export function parseQuick(text) {
   }
   return { groups: [...by].map(([hint, items]) => ({ hint, items })) };
 }
+
+/** Todos los importes "$ x" de un texto (sin repetir), para capturas de saldo. Devuelve centavos. */
+export function findAmounts(text) {
+  const out = [];
+  for (const m of text.matchAll(new RegExp(AMOUNT.source, 'g'))) { const c = parseMoney(m[2]); if (c > 0 && !out.includes(c)) out.push(c); }
+  return out;
+}
+/** Cuenta probable de una captura de saldo según palabras de la pantalla. */
+export function balanceHint(text) {
+  if (/fima|fondos? comun|inversiones/i.test(text)) return 'Fima';
+  if (/caja de ahorro|galicia|n[°º*]\s*\d{6,}/i.test(text)) return 'Galicia';
+  if (/personal pay|alias\s*\/?\s*cvu|billetera/i.test(text)) return 'Personal Pay';
+  return '';
+}
