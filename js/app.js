@@ -1,6 +1,7 @@
 import * as DB from './db.js';
 import * as E from './engine.js';
 import * as M from './modules.js';
+import * as I from './importer.js';
 import { money, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -8,7 +9,7 @@ const view = $('#view');
 const state = { accounts: [], allAccounts: [], txs: [], rules: [], debts: [], goals: [], settings: { employers: [] } };
 const ICON = { cash: '💵', bank: '🏦', wallet: '📱', invest: '📈' };
 const METHODS = ['Transferencia', 'Débito', 'Crédito', 'QR', 'Efectivo', 'Otro'];
-const SOURCES = { manual: 'Manual', csv: 'CSV', shortcut: 'Atajo iOS', email: 'Correo' };
+const SOURCES = { manual: 'Manual', csv: 'CSV', scan: 'Captura/comprobante', shortcut: 'Atajo iOS', email: 'Correo' };
 
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); }
 async function load() {
@@ -127,6 +128,7 @@ function form(params) {
   const catOpts = (sel) => E.CATEGORIES.filter((c) => c.kind === (type === 'income' ? 'income' : 'expense')).map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.icon} ${c.name}</option>`).join('');
   const accOpts = (sel) => state.accounts.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
   view.innerHTML = `<h1>${editing ? 'Editar movimiento' : 'Nuevo movimiento'}</h1>
+  ${editing ? '' : '<a class="btn" href="#/escanear" style="display:block;text-align:center;text-decoration:none;margin-bottom:14px">📷 Escanear comprobante o importar CSV</a>'}
   <form id="f"><div class="seg" id="seg"><button type="button" data-t="expense">Gasto</button><button type="button" data-t="income">Ingreso</button><button type="button" data-t="transfer">Transferencia</button></div>
   <input class="amount" id="amount" inputmode="decimal" placeholder="$ 0" autocomplete="off" required value="${editing ? (t.amount / 100).toString().replace('.', ',') : ''}">
   <label>Descripción</label><input id="desc" placeholder="Ej: YPF, Carrefour, sueldo…" value="${esc(t.description || '')}" autocomplete="off">
@@ -175,7 +177,7 @@ function form(params) {
     }
     // aprendizaje: si vos elegís la categoría, la recordamos para ese comercio
     if (manualCat && description && type !== 'transfer') {
-      const key = E.normalize(description).split(' ').slice(0, 2).join(' ');
+      const key = E.ruleKey(description);
       if (key.length > 2) await DB.put('rules', { id: key, keyword: key, categoryId });
     }
     await DB.put('transactions', tx);
@@ -239,7 +241,7 @@ async function route() {
   const [path, q] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(q || '');
   const R = { '/': ['home', home], '/movimientos': ['movimientos', movimientos], '/nuevo': ['nuevo', form], '/deudas': ['deudas', M.deudas], '/deuda': ['deudas', M.deuda], '/deuda-form': ['deudas', M.deudaForm],
-    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos] };
+    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos], '/escanear': ['nuevo', I.escanear] };
   const [tab, fn] = R[path] || R['/'];
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   fn(params);
@@ -249,7 +251,7 @@ async function refresh() { await load(); await route(); }
 window.addEventListener('hashchange', route);
 
 (async () => {
-  M.init({ state, view, refresh, toast, accName });
+  M.init({ state, view, refresh, toast, accName }); I.init({ state, view, refresh, toast, accName });
   await DB.seedIfEmpty();
   applyTheme(await DB.getSetting('theme', 'auto'));
   await load(); await route();

@@ -1,0 +1,4 @@
+Componentes de código abierto (Apache-2.0) usados para leer texto de imágenes dentro del dispositivo:
+- tesseract.js 5.x, tesseract.js-core 5.x (https://github.com/naptha/tesseract.js)
+- Datos de idioma español "best_int" (https://github.com/tesseract-ocr/tessdata_best)
+Se sirven desde este mismo sitio: ninguna imagen sale de tu teléfono.

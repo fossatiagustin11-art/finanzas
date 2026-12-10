@@ -19,6 +19,7 @@ export const CATEGORIES = [
   { id: 'transf_recibida', name: 'Transferencias recibidas', icon: '📥', kind: 'income' },
   { id: 'ocasional', name: 'Ingresos ocasionales', icon: '🎁', kind: 'income' },
   { id: 'otros_ingresos', name: 'Otros ingresos', icon: '➕', kind: 'income' },
+  { id: 'rendimientos', name: 'Rendimientos de inversión', icon: '📈', kind: 'income' },
   { id: 'cobro_deuda', name: 'Cobro de deuda (no es ingreso)', icon: '🤝', kind: 'income' },
 ];
 export const catById = (id) => CATEGORIES.find((c) => c.id === id);
@@ -95,6 +96,7 @@ export function categorize({ description = '', type }, userRules = [], settings 
       const kw = kws.find((k) => text.includes(k));
       if (kw) return { categoryId: cat, confidence: 0.7, reason: `palabra "${kw}"` };
     }
+    if (/rendimiento|intereses ganados/.test(text)) return { categoryId: 'rendimientos', confidence: 0.9, reason: 'rendimiento' };
     if (/transfer|recibid|cvu|cbu/.test(text)) return { categoryId: 'transf_recibida', confidence: 0.55, reason: 'transferencia recibida' };
     return { categoryId: 'otros_ingresos', confidence: 0.2, reason: 'sin coincidencias' };
   }
@@ -303,4 +305,12 @@ export function duesToICS(dues) {
       'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Vence hoy', 'TRIGGER:PT9H', 'END:VALARM', 'END:VEVENT'].join('\r\n');
   });
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Finanzas//ES', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n');
+}
+
+/** Clave para aprender reglas: el comercio/persona, sin prefijos genéricos como "Compra en" o "Transferencia a". */
+export function ruleKey(description = '') {
+  let t = normalize(description)
+    .replace(/^(transferencia( enviada| recibida)?( a| de)?( terceros)?|compra en|pago (a|en|de)|debito (a|en)|pago)\s*/, '')
+    .trim();
+  return t.split(' ').slice(0, 2).join(' ');
 }

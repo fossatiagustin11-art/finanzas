@@ -1,0 +1,105 @@
+// Fixtures con datos INVENTADOS (el repositorio es público).
+import test from 'node:test'; import assert from 'node:assert/strict';
+import * as S from '../js/scan.js'; import * as E from '../js/engine.js';
+
+const GALICIA_LIST = `11:43 ul
+< Movimientos
+Transf. ctas propias -$150.000,00
+09/12/26
+Transferencia a terceros
+
+-$10.000,00
+09/12/26
+Transferencia a terceros -$5.200,00
+09/12/26
+Suscripcion fima -$350.000,00
+04/12/26`;
+const PP_LIST = `< Actividad
+Hoy
+O Rendimiento diario +$6,71
+Por saldo invertido en FCI 09/12/26
+Compra en TIENDA.COM/BILL -$ 3.395,28
+a
+Con tarjeta VISA Personal Pay 09/12/26
+N Transferencia enviada -$ 5.200
+A Juana Perez Ejemplo 08/12/26
+gn Compra en Hiper ChangoMas -$ 6.279
+9% Con dinero Personal Pay 07/12/26`;
+const PP_RECEIPT = `(Y personal pay
+Compra en
+TIENDA.COM/BILL
+$ 45.731
+09/12/26 0) 00:04:14
+
+NO de operación
+1111111111
+Comercio
+TIENDA.COM/BILL
+Medio de pago
+Tarjeta Visa Personal Pay ****0000
+IVA
+$0
+RG4815
+$ 9.870`;
+const GAL_RECEIPT = `Transferencia enviada
+04/12/2026 - 19:28 h
+De:
+PERSONA UNO
+Cuenta en Banco Galicia
+Para:
+Persona Dos Ejemplo
+CVU 0000000000000000000000
+Cuenta en OTRA ENTIDAD
+Concepto
+Varios
+N* de operación
+99999999999`;
+
+test('lista Galicia: clasifica propias, inversión y terceros', () => {
+  const r = S.parseScreenText(GALICIA_LIST);
+  assert.equal(r.accountHint, 'Galicia'); assert.equal(r.items.length, 4);
+  assert.equal(r.items[0].kind, 'own_transfer'); assert.equal(r.items[0].type, 'transfer'); assert.equal(r.items[0].amount, 15000000);
+  assert.equal(r.items[1].amount, 1000000); assert.equal(r.items[1].type, 'expense');
+  assert.equal(r.items[3].kind, 'invest_in'); assert.equal(r.items[3].ts.slice(0, 10) <= '2026-12-05', true);
+});
+test('lista Personal Pay: rendimiento, compras, método y destinatario', () => {
+  const r = S.parseScreenText(PP_LIST);
+  assert.equal(r.items.length, 4);
+  assert.deepEqual([r.items[0].kind, r.items[0].sign, r.items[0].amount], ['yield', '+', 671]);
+  assert.equal(r.items[1].description, 'TIENDA.COM/BILL'); assert.equal(r.items[1].method, 'Débito'); assert.equal(r.items[1].amount, 339528);
+  assert.equal(r.items[2].description, 'Transferencia a Juana Perez Ejemplo');
+  assert.equal(r.items[3].method, 'QR'); assert.equal(r.items[3].description, 'Hiper ChangoMas');
+});
+test('comprobante Personal Pay: importe principal (no impuestos), n° de operación y hora UTC', () => {
+  const r = S.parseScreenText(PP_RECEIPT); const i = r.items[0];
+  assert.equal(i.amount, 4573100); assert.equal(i.externalId, '1111111111'); assert.equal(i.description, 'TIENDA.COM/BILL');
+  assert.equal(i.ts, '2026-12-09T00:04:14.000Z'); assert.equal(r.accountHint, 'Personal Pay');
+});
+test('comprobante Galicia: sin importe usa la segunda lectura', () => {
+  const a = S.parseScreenText(GAL_RECEIPT); assert.equal(a.needsSparse, true);
+  const r = S.parseReadings(GAL_RECEIPT, '$ 280.000\n04/12/2026 - 19:28 h'); const i = r.items[0];
+  assert.equal(i.amount, 28000000); assert.equal(i.description, 'Transferencia a Persona Dos Ejemplo'); assert.equal(i.externalId, '99999999999');
+  assert.equal(r.accountHint, 'Banco Galicia');
+});
+test('transferencia a uno mismo en comprobante = cuenta propia', () => {
+  const r = S.parseScreenText(GAL_RECEIPT.replace('Persona Dos Ejemplo', 'PERSONA UNO').replace('Transferencia enviada', 'Transferencia enviada\n$ 100.000'));
+  assert.equal(r.items[0].kind, 'own_transfer');
+});
+test('unión de lecturas no duplica y marca las de una sola lectura', () => {
+  const a = [{ ts: '2026-12-09T12:00:00Z', amount: 100, sign: '-' }], b = [...a, { ts: '2026-12-09T12:00:00Z', amount: 100, sign: '-' }, { ts: '2026-12-08T12:00:00Z', amount: 5, sign: '+' }];
+  const m = S.mergeReadings(a, b); assert.equal(m.length, 3); assert.equal(m.filter((x) => x.single).length, 1);
+});
+test('CSV con ; y columnas débito/crédito', () => {
+  const r = S.parseCSV('Fecha;Descripcion;Debito;Credito\n05/12/2026;"Pago YPF";15.000,50;\n06/12/2026;Sueldo;;800.000,00\n');
+  assert.equal(r.items.length, 2); assert.deepEqual([r.items[0].sign, r.items[0].amount], ['-', 1500050]); assert.deepEqual([r.items[1].sign, r.items[1].amount], ['+', 80000000]);
+});
+test('CSV con importe con signo y error de columnas', () => {
+  const r = S.parseCSV('fecha,concepto,monto\n2026-12-01,Compra super,-2500.5\n2026-12-02,Transferencia recibida,1000\n');
+  assert.equal(r.items[0].sign, '-'); assert.equal(r.items[1].sign, '+');
+  assert.ok(S.parseCSV('a,b\n1,2').error);
+});
+test('ruleKey ignora prefijos genéricos', () => {
+  assert.equal(E.ruleKey('Compra en Hiper ChangoMas'), 'hiper changomas');
+  assert.equal(E.ruleKey('Transferencia a terceros'), '');
+  assert.equal(E.ruleKey('Transferencia a Juana Perez Ejemplo'), 'juana perez');
+});

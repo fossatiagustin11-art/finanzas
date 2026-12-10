@@ -1,0 +1,185 @@
+// Lectura de capturas/comprobantes (texto ya reconocido por OCR) y de archivos CSV. Funciones puras.
+import { parseMoney, normalize } from './engine.js';
+
+const AMOUNT = /([+\-−–]?)\s*\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?)/;
+const DATE = /(\d{2})\/(\d{2})\/(\d{4}|\d{2})/;
+const pad = (n) => String(n).padStart(2, '0');
+const year = (y) => (y.length === 2 ? 2000 + +y : +y);
+const lines = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean);
+const cents = (str) => parseMoney(str);
+
+/** Segundos desde epoch a partir de fecha local (o UTC) -> ISO. */
+const toISO = (y, mo, d, h = 12, mi = 0, s = 0, utc = false) => (utc ? new Date(Date.UTC(y, mo - 1, d, h, mi, s)) : new Date(y, mo - 1, d, h, mi, s)).toISOString();
+
+const MERCHANT_NOISE = /^[^\p{L}\d]*$/u;
+
+function classify(item) {
+  const t = normalize(`${item.title} ${item.sub || ''}`);
+  item.kind = null;
+  if (/rendimiento/.test(t)) { item.kind = 'yield'; item.type = 'income'; }
+  else if (/ctas propias|cuentas propias|entre cuentas|cuenta propia/.test(t)) item.kind = 'own_transfer';
+  else if (/suscripcion|rescate|fima|fci\b|fondo comun|plazo fijo/.test(t) && /fima|fci|fondo|plazo fijo/.test(t)) item.kind = item.sign === '+' ? 'invest_out' : 'invest_in';
+  if (item.kind === 'own_transfer' || item.kind === 'invest_in' || item.kind === 'invest_out') item.type = 'transfer';
+  return item;
+}
+
+function methodFrom(s = '') {
+  const t = normalize(s);
+  if (/credito/.test(t)) return 'Crédito';
+  if (/tarjeta|debito/.test(t)) return 'Débito';
+  if (/con dinero|qr/.test(t)) return 'QR';
+  if (/transfer/.test(t)) return 'Transferencia';
+  return 'Otro';
+}
+
+function describe(item) {
+  const t = item.title.replace(/\s+/g, ' ').trim();
+  const m = t.match(/^compra en\s+(.+)/i);
+  if (m) return m[1];
+  if (/^transferencia (enviada|a terceros)$/i.test(t) && item.counterparty) return `Transferencia a ${item.counterparty}`;
+  if (/^transferencia recibida$/i.test(t) && item.counterparty) return `Transferencia de ${item.counterparty}`;
+  return t;
+}
+
+/** ¿Es un comprobante individual (un solo movimiento, con N° de operación)? */
+export const isReceipt = (text) => /n.{0,2}\s*de\s+operaci[oó]n/i.test(text);
+
+function parseReceipt(text, sparseText = '') {
+  const L = lines(text);
+  const all = [text, sparseText].join('\n');
+  const dt = all.match(/(\d{2})\/(\d{2})\/(\d{4}|\d{2})[^\n]{0,8}?(\d{2}):(\d{2})(?::(\d{2}))?/);
+  const dOnly = all.match(DATE);
+  const opm = text.match(/operaci[oó]n\s*\n?\s*(\d{6,})/i);
+  // importe principal: el primero que aparece antes de "De:"/"Medio de pago"/"operación" (así no toma impuestos)
+  const cut = text.search(/\bDe:|Medio de pago|n.{0,2}\s*de\s+operaci[oó]n/i);
+  const head = cut > 0 ? text.slice(0, cut) : text;
+  const am = head.match(AMOUNT) || (sparseText && sparseText.slice(0, sparseText.search(/\bDe:|Medio de pago/i) > 0 ? sparseText.search(/\bDe:|Medio de pago/i) : undefined).match(AMOUNT)) || sparseText.match(AMOUNT);
+  const isPP = /personal\s*pay/i.test(text) && !/banco galicia/i.test(text);
+  const enviada = /transferencia enviada/i.test(text), recibida = /transferencia recibida/i.test(text);
+  const compra = text.match(/compra en\s*\n?\s*(.*)/i);
+  const nextAfter = (label) => { const i = L.findIndex((l) => new RegExp(`^${label}`, 'i').test(l)); return i >= 0 ? (L[i].replace(new RegExp(`^${label}\\s*`, 'i'), '') || L[i + 1] || '') : ''; };
+  const cuentas = [...text.matchAll(/cuenta en\s+(.+)/gi)].map((x) => x[1].trim());
+  let title = enviada ? 'Transferencia enviada' : recibida ? 'Transferencia recibida' : compra ? `Compra en ${(compra[1] || '').trim() || nextAfter('Comercio')}` : (L.find((l) => /pago|retiro|dep[oó]sito|cobro/i.test(l)) || 'Movimiento');
+  const comercio = nextAfter('Comercio');
+  if (compra && !(compra[1] || '').trim()) title = `Compra en ${comercio}`;
+  const counterparty = enviada ? nextAfter('Para:') : recibida ? nextAfter('De:') : '';
+  const own = enviada || recibida ? normalize(nextAfter('De:')) && normalize(nextAfter('De:')) === normalize(nextAfter('Para:')) : false;
+  if (!am) return { receipt: true, needsSparse: true, items: [] };
+  const item = {
+    amount: cents(am[2]), sign: recibida ? '+' : '-', title, counterparty: counterparty.replace(/\s+/g, ' ').trim(), sub: nextAfter('Medio de pago'),
+    externalId: opm ? opm[1] : null, concept: nextAfter('Concepto'), method: compra ? methodFrom(nextAfter('Medio de pago')) : 'Transferencia',
+    ts: dt ? toISO(year(dt[3]), +dt[2], +dt[1], +dt[4], +dt[5], +(dt[6] || 0), isPP) : dOnly ? toISO(year(dOnly[3]), +dOnly[2], +dOnly[1]) : new Date().toISOString(),
+    utcAdjusted: !!(dt && isPP), receipt: true,
+  };
+  item.type = item.sign === '+' ? 'income' : 'expense';
+  classify(item); if (own) { item.kind = 'own_transfer'; item.type = 'transfer'; }
+  item.description = describe(item);
+  const hintFrom = enviada ? cuentas[0] : recibida ? cuentas[1] || cuentas[0] : isPP ? 'Personal Pay' : '';
+  return { receipt: true, accountHint: hintFrom || (isPP ? 'Personal Pay' : ''), items: [item] };
+}
+
+/** Lista de movimientos (pantallas "Movimientos" / "Actividad"). */
+function parseList(text) {
+  const L = lines(text), items = [];
+  for (let i = 0; i < L.length; i++) {
+    const am = L[i].match(AMOUNT); if (!am) continue;
+    const before = L[i].slice(0, am.index).trim();
+    let title = before.replace(/^(?:\S{1,2}\s+)+(?=\p{L}{3})/u, '').trim();
+    let ti = i;
+    if (title.length < 3) { // el título está en la línea anterior (formato Galicia)
+      let j = i - 1; while (j >= 0 && (L[j].length <= 2 || DATE.test(L[j]) && L[j].length < 12 || MERCHANT_NOISE.test(L[j]))) j--;
+      if (j < 0 || AMOUNT.test(L[j])) continue; title = L[j].replace(/^(?:\S{1,2}\s+)+(?=\p{L}{3})/u, '').trim(); ti = j;
+    }
+    let date = null, sub = '';
+    for (let k = i; k <= Math.min(L.length - 1, i + 2); k++) {
+      const dm = L[k].match(DATE);
+      if (dm) { date = dm; sub = L[k].replace(DATE, '').replace(/^[^\p{L}]{1,3}\s+/u, '').trim(); break; }
+    }
+    if (!date) continue; // sin fecha: no es un movimiento (p. ej. saldo)
+    const sign = am[1] ? (am[1] === '+' ? '+' : '-') : /recibid|rendimiento|ingreso|cobro|acredit/i.test(title) ? '+' : '-';
+    const item = { amount: cents(am[2]), sign, title, sub, ts: toISO(year(date[3]), +date[2], +date[1]), method: /compra/i.test(title) ? methodFrom(sub) : 'Transferencia', counterparty: '', receipt: false };
+    const cp = sub.match(/^A\s+(.{3,})$/); if (cp && /transferencia/i.test(title)) item.counterparty = cp[1].trim();
+    const fr = sub.match(/^De\s+(.{3,})$/); if (fr && /transferencia/i.test(title)) item.counterparty = fr[1].trim();
+    item.type = sign === '+' ? 'income' : 'expense';
+    classify(item); item.description = describe(item);
+    items.push(item);
+  }
+  return items;
+}
+
+/** Punto de entrada. sparseText es una segunda lectura (modo disperso) usada si al comprobante le falta el importe. */
+export function parseScreenText(text, sparseText = '') {
+  if (isReceipt(text)) return parseReceipt(text, sparseText);
+  const items = parseList(text);
+  const hint = /actividad|personal pay|con dinero/i.test(text) ? 'Personal Pay' : /ctas propias|transferencia a terceros|movimientos/i.test(text) ? 'Galicia' : '';
+  return { receipt: false, accountHint: hint, items };
+}
+
+// ---------------- CSV ----------------
+function splitCSV(text, delim) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === delim) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += c;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x.trim()));
+}
+function parseDateAny(s) {
+  s = String(s).trim();
+  let m = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})(?:[ T](\d{1,2}):(\d{2}))?/);
+  if (m) return toISO(year(m[3]), +m[2], +m[1], +(m[4] || 12), +(m[5] || 0));
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  if (m) return toISO(+m[1], +m[2], +m[3], +(m[4] || 12), +(m[5] || 0));
+  return null;
+}
+/** CSV genérico con detección de columnas por nombre. Devuelve {items} o {error, headers}. */
+export function parseCSV(text) {
+  text = text.replace(/^﻿/, '');
+  const first = text.split(/\r?\n/).find((l) => l.trim()) || '';
+  const delim = [';', ',', '\t'].map((d) => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = splitCSV(text, delim);
+  // la fila de encabezado es la primera que tenga una columna de fecha
+  const hi = rows.findIndex((r) => r.some((c) => /fecha|date/i.test(normalize(c))));
+  if (hi < 0) return { error: 'No encontré una columna de fecha en el archivo.', headers: (rows[0] || []).slice(0, 12) };
+  const H = rows[hi].map((c) => normalize(c));
+  const idx = (re) => H.findIndex((h) => re.test(h));
+  const c = { date: idx(/fecha|date/), desc: idx(/descripcion|concepto|detalle|movimiento|referencia|operacion|comercio|tipo/), amt: idx(/^(importe|monto|valor|amount)/), deb: idx(/debito|egreso|salida|debit/), cre: idx(/credito|ingreso|entrada|credit/), id: idx(/numero de operacion|n de operacion|id de operacion|^id$|nro|comprobante|referencia id/) };
+  if (c.amt < 0 && c.deb < 0 && c.cre < 0) return { error: 'No encontré una columna de importe.', headers: rows[hi].slice(0, 12) };
+  const items = [];
+  for (const r of rows.slice(hi + 1)) {
+    const ts = parseDateAny(r[c.date] || ''); if (!ts) continue;
+    let amt = NaN, sign = '-';
+    if (c.amt >= 0 && String(r[c.amt]).trim()) { amt = parseMoney(r[c.amt]); sign = /^\s*[-−(]/.test(r[c.amt]) ? '-' : '+'; }
+    else { const d = c.deb >= 0 ? parseMoney(r[c.deb]) : NaN, cr = c.cre >= 0 ? parseMoney(r[c.cre]) : NaN; if (d > 0) { amt = d; sign = '-'; } else if (cr > 0) { amt = cr; sign = '+'; } }
+    if (!(amt > 0)) continue;
+    const title = (r[c.desc] || '').trim();
+    if (c.amt >= 0 && !/^\s*[-−(+]/.test(r[c.amt])) sign = /compra|pago|retiro|debito|enviada|egreso|impuesto/i.test(title) ? '-' : '+';
+    const item = { amount: amt, sign, title, sub: '', ts, method: 'Otro', counterparty: '', receipt: false, externalId: c.id >= 0 && r[c.id] ? String(r[c.id]).trim() : null, type: sign === '+' ? 'income' : 'expense' };
+    classify(item); item.description = title; items.push(item);
+  }
+  return { items, headers: rows[hi] };
+}
+
+/** Une dos lecturas del mismo texto: toma cada movimiento la mayor cantidad de veces que aparece en cualquiera de ellas. */
+export function mergeReadings(a, b) {
+  const key = (i) => `${i.ts.slice(0, 10)}|${i.amount}|${i.sign}`;
+  const cnt = (arr) => arr.reduce((m, i) => ((m[key(i)] = (m[key(i)] || 0) + 1), m), {});
+  const ca = cnt(a), cb = cnt(b), out = [], seen = {};
+  for (const i of [...a, ...b]) {
+    const k = key(i); seen[k] = (seen[k] || 0) + 1;
+    if (seen[k] <= Math.max(ca[k] || 0, cb[k] || 0)) out.push({ ...i, single: !(ca[k] && cb[k]) });
+  }
+  return out.sort((x, y) => y.ts.localeCompare(x.ts));
+}
+/** Lee dos textos OCR (modo normal y disperso) de una misma imagen. */
+export function parseReadings(textA, textB = '') {
+  const A = parseScreenText(textA, textB);
+  if (A.receipt) return A;
+  const B = textB ? parseScreenText(textB) : { items: [] };
+  return { ...A, accountHint: A.accountHint || B.accountHint, items: mergeReadings(A.items, B.items) };
+}
