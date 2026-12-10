@@ -1,0 +1,230 @@
+import * as DB from './db.js';
+import * as E from './engine.js';
+import { money, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const view = $('#view');
+const state = { accounts: [], txs: [], rules: [], settings: { employers: [] } };
+const METHODS = ['Transferencia', 'Débito', 'Crédito', 'QR', 'Efectivo', 'Otro'];
+const SOURCES = { manual: 'Manual', csv: 'CSV', shortcut: 'Atajo iOS', email: 'Correo' };
+
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); }
+async function load() {
+  state.accounts = (await DB.all('accounts')).filter((a) => !a.archived);
+  state.txs = (await DB.all('transactions')).sort((a, b) => b.ts.localeCompare(a.ts));
+  state.rules = await DB.all('rules');
+  state.settings.employers = await DB.getSetting('employers', []);
+}
+const acc = (id) => state.accounts.find((a) => a.id === id);
+const accName = (id) => acc(id)?.name || '—';
+const nowYM = () => toLocalInput().slice(0, 7);
+function applyTheme(t) { if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; }
+
+// ---------- gráfico SVG ----------
+function barsChart(months, data) {
+  const W = 320, H = 150, pad = 18, max = Math.max(1, ...data.flatMap((d) => [d.income, d.expense]));
+  const bw = (W - pad * 2) / months.length;
+  let s = `<svg class="svgchart" viewBox="0 0 ${W} ${H + 18}" width="100%" role="img" aria-label="Ingresos y gastos por mes">`;
+  data.forEach((d, i) => {
+    const x = pad + i * bw, h1 = (d.income / max) * H, h2 = (d.expense / max) * H;
+    s += `<rect x="${x + bw * 0.12}" y="${H - h1}" width="${bw * 0.34}" height="${h1}" rx="3" fill="var(--inc)"/>`;
+    s += `<rect x="${x + bw * 0.52}" y="${H - h2}" width="${bw * 0.34}" height="${h2}" rx="3" fill="var(--exp)"/>`;
+    s += `<text x="${x + bw / 2}" y="${H + 13}" text-anchor="middle">${monthLabel(months[i], true)}</text>`;
+  });
+  return s + '</svg><div class="legend"><span><i style="background:var(--inc)"></i>Ingresos</span><span><i style="background:var(--exp)"></i>Gastos</span></div>';
+}
+
+// ---------- vistas ----------
+function home() {
+  const ym = nowYM();
+  const bal = E.balances(state.accounts, state.txs);
+  const total = Object.values(bal).reduce((a, b) => a + b, 0);
+  const ms = E.monthSummary(state.txs, ym);
+  const months = E.lastMonths(ym, 6);
+  const series = months.map((m) => E.monthSummary(state.txs, m));
+  const rates = E.spendingRates(state.txs, new Date());
+  const review = state.txs.filter((t) => t.status === 'review').length;
+  const pairs = E.suggestTransferPairs(state.txs.filter((t) => t.type !== 'transfer'));
+  const over = E.overspendingCategories(state.txs, ym);
+  const topCats = Object.entries(ms.byCat).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const topMax = topCats[0]?.[1] || 1;
+
+  let h = `<h1>Hola 👋</h1>
+  <div class="card hero"><small>Dinero total disponible</small><div class="big" id="total">${money(total)}</div><small>${monthLabel(ym)}</small></div>`;
+  if (review) h += `<div class="banner"><span>❓ ${review} movimiento${review > 1 ? 's' : ''} sin categoría clara</span><button class="sm" data-go="#/movimientos?f=review">Revisar</button></div>`;
+  pairs.slice(0, 2).forEach(([o, i]) => {
+    h += `<div class="banner"><span>🔁 ¿${money(o.amount)} de ${esc(accName(o.accountId))} a ${esc(accName(i.accountId))} es una transferencia entre tus cuentas?</span><button class="sm" data-pair="${o.id}|${i.id}">Sí</button></div>`;
+  });
+  over.slice(0, 2).forEach((o) => {
+    const c = E.catById(o.categoryId);
+    h += `<div class="banner alert"><span>⚠️ ${c.icon} ${c.name}: ${money(o.amount)} este mes (${Math.round(o.ratio * 100 - 100)}% más que tu promedio)</span></div>`;
+  });
+  h += `<div class="grid" style="margin-top:12px"><div class="card"><small class="muted">Ingresos del mes</small><div class="big inc">${money(ms.income)}</div></div>
+  <div class="card"><small class="muted">Gastos del mes</small><div class="big exp">${money(ms.expense)}</div></div></div>
+  <div class="card" style="margin-top:12px"><small class="muted">Balance mensual</small><div class="big ${ms.balance < 0 ? 'exp' : 'inc'}">${money(ms.balance)}</div></div>`;
+  h += `<h2>Por cuenta</h2><div class="card">${state.accounts.map((a) => `<div class="row"><span class="dot" style="background:${a.color}22">${a.type === 'cash' ? '💵' : a.type === 'bank' ? '🏦' : '📱'}</span><span class="grow">${esc(a.name)}</span><span class="amt">${money(bal[a.id] || 0)}</span></div>`).join('') || '<div class="empty">Agregá tu primera cuenta</div>'}</div>`;
+  h += `<h2>Evolución (6 meses)</h2><div class="card">${barsChart(months, series)}</div>`;
+  h += `<h2>Ritmo de gasto</h2><div class="grid"><div class="card"><small class="muted">Hoy</small><div class="amt">${money(rates.today)}</div></div><div class="card"><small class="muted">Últimos 7 días</small><div class="amt">${money(rates.week)}</div></div>
+  <div class="card"><small class="muted">Promedio diario</small><div class="amt">${money(rates.perDay)}</div></div><div class="card"><small class="muted">Proyección del mes</small><div class="amt">${money(rates.projectedMonth)}</div></div></div>`;
+  h += `<h2>Mayores gastos del mes</h2><div class="card">${topCats.length ? topCats.map(([id, v]) => { const c = E.catById(id); return `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between"><span>${c.icon} ${c.name}</span><span class="amt">${money(v)}</span></div><div class="bar"><i style="width:${(v / topMax) * 100}%"></i></div></div>`; }).join('') : '<div class="empty">Todavía no hay gastos este mes</div>'}</div>`;
+  view.innerHTML = h;
+  view.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => (location.hash = b.dataset.go));
+  view.querySelectorAll('[data-pair]').forEach((b) => b.onclick = async () => {
+    const [oid, iid] = b.dataset.pair.split('|');
+    const o = state.txs.find((t) => t.id === oid), i = state.txs.find((t) => t.id === iid);
+    await DB.del('transactions', oid); await DB.del('transactions', iid);
+    await DB.put('transactions', { id: DB.uid(), type: 'transfer', amount: o.amount, ts: o.ts, accountId: o.accountId, toAccountId: i.accountId, categoryId: null, description: 'Transferencia entre cuentas propias', method: 'Transferencia', status: 'verified', source: o.source, createdAt: new Date().toISOString() });
+    toast('Unidas como transferencia propia ✔'); await refresh();
+  });
+}
+
+function txRow(t) {
+  const c = E.catById(t.categoryId);
+  const isT = t.type === 'transfer';
+  const sign = t.type === 'income' ? '+' : t.type === 'expense' ? '−' : '';
+  const cls = t.type === 'income' ? 'inc' : t.type === 'expense' ? 'exp' : '';
+  const sub = isT ? `${esc(accName(t.accountId))} → ${esc(accName(t.toAccountId))}` : `${esc(accName(t.accountId))} · ${c ? c.name : ''}`;
+  return `<div class="row" data-id="${t.id}"><span class="dot">${isT ? '🔁' : c?.icon || '📦'}</span><span class="grow"><div class="t">${esc(t.description || (isT ? 'Transferencia propia' : c?.name || ''))}${t.status === 'review' ? '<span class="tag rev">revisar</span>' : ''}</div><small class="muted">${dateLabel(t.ts)} · ${sub}</small></span><span class="amt ${cls}">${sign}${money(t.amount, true)}</span></div>`;
+}
+
+function movimientos(params) {
+  const f = params.get('f') || 'all';
+  let list = state.txs;
+  if (f === 'review') list = list.filter((t) => t.status === 'review');
+  else if (['income', 'expense', 'transfer'].includes(f)) list = list.filter((t) => t.type === f);
+  const chip = (k, l) => `<button class="${f === k ? 'on' : ''}" data-f="${k}">${l}</button>`;
+  view.innerHTML = `<h1>Movimientos</h1><div class="chips">${chip('all', 'Todos')}${chip('review', '❓ Por revisar')}${chip('expense', 'Gastos')}${chip('income', 'Ingresos')}${chip('transfer', 'Transferencias')}</div>
+  <div class="card">${list.length ? list.slice(0, 300).map(txRow).join('') : '<div class="empty">No hay movimientos</div>'}</div>`;
+  view.querySelectorAll('[data-f]').forEach((b) => b.onclick = () => (location.hash = `#/movimientos?f=${b.dataset.f}`));
+  view.querySelectorAll('.row[data-id]').forEach((r) => r.onclick = () => (location.hash = `#/nuevo?id=${r.dataset.id}`));
+}
+
+function form(params) {
+  const editing = state.txs.find((t) => t.id === params.get('id'));
+  const t = editing || { type: 'expense', ts: new Date().toISOString(), accountId: state.accounts[0]?.id, method: state.accounts[0]?.type === 'cash' ? 'Efectivo' : 'Transferencia' };
+  if (!state.accounts.length) { view.innerHTML = '<h1>Nuevo movimiento</h1><div class="empty">Primero creá una cuenta en la pestaña Cuentas.</div>'; return; }
+  let type = t.type;
+  const catOpts = (sel) => E.CATEGORIES.filter((c) => c.kind === (type === 'income' ? 'income' : 'expense')).map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.icon} ${c.name}</option>`).join('');
+  const accOpts = (sel) => state.accounts.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+  view.innerHTML = `<h1>${editing ? 'Editar movimiento' : 'Nuevo movimiento'}</h1>
+  <form id="f"><div class="seg" id="seg"><button type="button" data-t="expense">Gasto</button><button type="button" data-t="income">Ingreso</button><button type="button" data-t="transfer">Transferencia</button></div>
+  <input class="amount" id="amount" inputmode="decimal" placeholder="$ 0" autocomplete="off" required value="${editing ? (t.amount / 100).toString().replace('.', ',') : ''}">
+  <label>Descripción</label><input id="desc" placeholder="Ej: YPF, Carrefour, sueldo…" value="${esc(t.description || '')}" autocomplete="off">
+  <label id="l-acc">Cuenta</label><select id="acc">${accOpts(t.accountId)}</select>
+  <div id="to-wrap"><label>Cuenta destino</label><select id="to">${accOpts(t.toAccountId || state.accounts.find((a) => a.id !== t.accountId)?.id)}</select></div>
+  <div id="cat-wrap"><label>Categoría <span id="hint" class="muted"></span></label><select id="cat"></select></div>
+  <label>Método de pago</label><select id="method">${METHODS.map((m) => `<option ${m === t.method ? 'selected' : ''}>${m}</option>`).join('')}</select>
+  <label>Fecha y hora</label><input type="datetime-local" id="ts" value="${toLocalInput(new Date(t.ts))}">
+  ${editing ? `<p class="muted"><small>Fuente: ${SOURCES[t.source] || t.source} · Estado: ${t.status === 'review' ? 'por revisar' : 'verificado'}</small></p>` : ''}
+  <div style="display:flex;gap:10px;margin-top:20px"><button style="flex:1">Guardar</button>${editing ? '<button type="button" class="danger" id="del">Eliminar</button>' : ''}</div></form>`;
+
+  const sync = () => {
+    $('#seg').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.t === type));
+    $('#to-wrap').hidden = type !== 'transfer'; $('#cat-wrap').hidden = type === 'transfer';
+    $('#l-acc').textContent = type === 'transfer' ? 'Cuenta origen' : 'Cuenta';
+    const cur = $('#cat').value || t.categoryId;
+    $('#cat').innerHTML = catOpts(cur);
+  };
+  sync();
+  $('#cat').value = t.categoryId || $('#cat').value;
+  if (!editing) $('#acc').onchange = () => { $('#method').value = acc($('#acc').value)?.type === 'cash' ? 'Efectivo' : 'Transferencia'; };
+  let manualCat = !!editing;
+  $('#cat').onchange = () => { manualCat = true; $('#hint').textContent = ''; };
+  $('#seg').onclick = (e) => { if (e.target.dataset.t) { type = e.target.dataset.t; manualCat = false; $('#cat').innerHTML = ''; sync(); suggest(); } };
+  const suggest = () => {
+    if (manualCat || type === 'transfer') return;
+    const r = E.categorize({ description: $('#desc').value, type }, state.rules, state.settings);
+    $('#cat').value = r.categoryId;
+    $('#hint').textContent = $('#desc').value ? (r.confidence >= E.CONFIDENCE_THRESHOLD ? '· sugerida ✔' : '· ¿seguro?') : '';
+  };
+  $('#desc').oninput = suggest; if (!editing) suggest();
+
+  $('#f').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const amount = E.parseMoney($('#amount').value);
+    if (!(amount > 0)) return toast('Ingresá un importe válido');
+    const description = $('#desc').value.trim();
+    const accountId = $('#acc').value, toAccountId = $('#to').value;
+    if (type === 'transfer' && accountId === toAccountId) return toast('Elegí cuentas distintas');
+    const categoryId = type === 'transfer' ? null : $('#cat').value;
+    const conf = type === 'transfer' || manualCat ? 1 : E.categorize({ description, type }, state.rules, state.settings).confidence;
+    const tx = { ...(editing || { id: DB.uid(), source: 'manual', createdAt: new Date().toISOString() }), type, amount, description, accountId, toAccountId: type === 'transfer' ? toAccountId : null, categoryId, method: $('#method').value, ts: fromLocalInput($('#ts').value), status: conf >= E.CONFIDENCE_THRESHOLD ? 'verified' : 'review' };
+    if (!editing) {
+      const dups = E.findDuplicates(tx, state.txs);
+      if (dups.length && !confirm(`⚠️ Parece duplicado de "${dups[0].description || 'otro movimiento'}" (${dateLabel(dups[0].ts)}). ¿Guardar igual?`)) return;
+    }
+    // aprendizaje: si vos elegís la categoría, la recordamos para ese comercio
+    if (manualCat && description && type !== 'transfer') {
+      const key = E.normalize(description).split(' ').slice(0, 2).join(' ');
+      if (key.length > 2) await DB.put('rules', { id: key, keyword: key, categoryId });
+    }
+    await DB.put('transactions', tx);
+    toast(editing ? 'Cambios guardados' : 'Movimiento guardado ✔');
+    await refresh(); location.hash = '#/';
+  };
+  const d = $('#del'); if (d) d.onclick = async () => { if (confirm('¿Eliminar este movimiento?')) { await DB.del('transactions', editing.id); toast('Eliminado'); await refresh(); location.hash = '#/movimientos'; } };
+}
+
+function cuentas() {
+  const bal = E.balances(state.accounts, state.txs);
+  view.innerHTML = `<h1>Cuentas</h1><div class="card">${state.accounts.map((a) => `<div class="row" data-a="${a.id}"><span class="dot" style="background:${a.color}22">${a.type === 'cash' ? '💵' : a.type === 'bank' ? '🏦' : '📱'}</span><span class="grow">${esc(a.name)}<br><small class="muted">Saldo inicial ${money(a.initialBalance)}</small></span><span class="amt">${money(bal[a.id])}</span></div>`).join('')}</div>
+  <button id="add" style="width:100%">＋ Agregar cuenta o fuente de dinero</button>
+  <p class="muted"><small>Tocá una cuenta para editarla o ajustar su saldo inicial (el dinero que ya tenías antes de usar la app).</small></p>`;
+  const edit = async (a) => {
+    const name = prompt('Nombre de la cuenta', a?.name || ''); if (!name) return;
+    const init = prompt('Saldo inicial en pesos (lo que tenés hoy)', a ? a.initialBalance / 100 : '0'); if (init === null) return;
+    const type = a?.type || (/efectivo/i.test(name) ? 'cash' : /banco/i.test(name) ? 'bank' : 'wallet');
+    await DB.put('accounts', { color: '#6b7280', ...(a || { id: DB.uid(), type, archived: false }), name, initialBalance: E.parseMoney(init) || 0 });
+    await refresh();
+  };
+  $('#add').onclick = () => edit();
+  view.querySelectorAll('[data-a]').forEach((r) => r.onclick = () => edit(state.accounts.find((a) => a.id === r.dataset.a)));
+}
+
+function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+
+async function ajustes() {
+  const theme = await DB.getSetting('theme', 'auto');
+  view.innerHTML = `<h1>Ajustes</h1>
+  <h2>Apariencia</h2><div class="card"><select id="theme"><option value="auto">Automático</option><option value="light">Claro</option><option value="dark">Oscuro</option></select></div>
+  <h2>Detección de sueldo</h2><div class="card"><label style="margin-top:0">Nombres de tus empleadores (separados por coma)</label><input id="emp" placeholder="Ej: Acme S.A., Empresa XYZ" value="${esc(state.settings.employers.join(', '))}"><p class="muted"><small>Una transferencia recibida con ese nombre se clasifica como sueldo.</small></p></div>
+  <h2>Mis datos (privados, solo en este dispositivo)</h2><div class="card" style="display:grid;gap:10px">
+  <button class="sec" id="csv">Exportar movimientos (CSV)</button><button class="sec" id="json">Copia de seguridad completa (JSON)</button>
+  <button class="sec" id="imp">Restaurar copia de seguridad</button><input type="file" id="file" accept=".json" hidden></div>
+  <p class="muted"><small>Hacé una copia de seguridad cada tanto y guardala en Archivos › iCloud Drive. Las reglas aprendidas: ${state.rules.length}.</small></p>`;
+  $('#theme').value = theme; $('#theme').onchange = async (e) => { await DB.setSetting('theme', e.target.value); applyTheme(e.target.value); };
+  $('#emp').onchange = async (e) => { await DB.setSetting('employers', e.target.value.split(',').map((s) => s.trim()).filter(Boolean)); await load(); toast('Guardado'); };
+  $('#csv').onclick = () => {
+    const rows = [['fecha', 'tipo', 'importe', 'cuenta', 'cuenta_destino', 'categoria', 'descripcion', 'metodo', 'estado', 'fuente']];
+    state.txs.forEach((t) => rows.push([t.ts, t.type, (t.amount / 100).toFixed(2), accName(t.accountId), t.toAccountId ? accName(t.toAccountId) : '', E.catById(t.categoryId)?.name || '', t.description, t.method, t.status, t.source]));
+    download(`movimientos-${toLocalInput().slice(0, 10)}.csv`, '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
+  };
+  $('#json').onclick = async () => download(`respaldo-finanzas-${toLocalInput().slice(0, 10)}.json`, JSON.stringify(await DB.exportAll(), null, 1), 'application/json');
+  $('#imp').onclick = () => $('#file').click();
+  $('#file').onchange = async (e) => {
+    try { if (!confirm('Esto reemplaza todos tus datos actuales. ¿Continuar?')) return; await DB.importAll(JSON.parse(await e.target.files[0].text())); await refresh(); toast('Copia restaurada ✔'); }
+    catch (err) { toast('Error: ' + err.message); }
+  };
+}
+
+// ---------- router ----------
+async function route() {
+  const [path, q] = (location.hash.slice(1) || '/').split('?');
+  const params = new URLSearchParams(q || '');
+  const tab = { '/': 'home', '/movimientos': 'movimientos', '/nuevo': 'nuevo', '/cuentas': 'cuentas', '/ajustes': 'ajustes' }[path] || 'home';
+  document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+  ({ home, movimientos, nuevo: form, cuentas, ajustes }[tab === 'nuevo' ? 'nuevo' : tab])(params);
+  scrollTo(0, 0);
+}
+async function refresh() { await load(); await route(); }
+window.addEventListener('hashchange', route);
+
+(async () => {
+  await DB.seedIfEmpty();
+  applyTheme(await DB.getSetting('theme', 'auto'));
+  await load(); await route();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.storage?.persist?.(); // pedir que iOS no borre los datos
+  window.__app = { state };
+})();
