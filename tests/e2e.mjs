@@ -12,16 +12,19 @@ const add = async (type, amount, desc, acc, extra = {}) => {
   await p.click('form button:not([type])'); await p.waitForSelector('#total');
 };
 // saldo inicial Galicia
-await p.goto(base + '#/cuentas'); answers.push('Banco Galicia', '500000');
-await p.click('[data-a] >> nth=1'); await p.waitForTimeout(300);
+await p.goto(base + '#/cuentas'); await p.click('[data-a]:has-text("Galicia")'); await p.fill('#init', '500000'); await p.click('form button:not([type])'); await p.waitForSelector('[data-a]');
+// ocultar Mercado Pago y crear inversión que NO suma al disponible
+await p.click('[data-a]:has-text("Efectivo")'); await p.click('#arch'); await p.waitForSelector('[data-a]');
+await p.goto(base + '#/cuenta-form'); await p.fill('#name', 'Fondos Fima'); await p.selectOption('#type', 'invest'); await p.fill('#init', '395762,40'); await p.click('form button:not([type])'); await p.waitForSelector('[data-a]');
 await add('income', '800000', 'Transferencia ACME SA', 'Banco Galicia');
-await add('transfer', '200000', 'a MP', 'Banco Galicia', { to: 'Mercado Pago' });
-await add('expense', '35.000,50', 'YPF Estación de Servicio', 'Mercado Pago');
-await add('expense', '12000', 'Pago xyz raro', 'Efectivo');
-await add('expense', '35000,50', 'YPF Estación de Servicio', 'Mercado Pago'); // duplicado -> confirm accept
+await add('transfer', '200000', 'a MP', 'Banco Galicia', { to: 'Personal Pay' });
+await add('expense', '35.000,50', 'YPF Estación de Servicio', 'Personal Pay');
+await add('expense', '12000', 'Pago xyz raro', 'Personal Pay');
+await add('expense', '35000,50', 'YPF Estación de Servicio', 'Personal Pay'); // duplicado -> confirm accept
 const st = await p.evaluate(() => window.__app.state.txs.map((t) => ({ t: t.type, a: t.amount, c: t.categoryId, s: t.status })));
 console.log(JSON.stringify(st));
 assert.equal(st.length, 5);
+assert.ok(await p.evaluate(() => window.__app.state.allAccounts.find((a) => a.name === 'Efectivo').archived));
 assert.ok(st.find((t) => t.c === 'combustible'));
 assert.ok(st.find((t) => t.s === 'review' && t.a === 1200000));
 await p.goto(base + '#/'); await p.waitForSelector('#total');

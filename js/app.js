@@ -5,13 +5,15 @@ import { money, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from 
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const state = { accounts: [], txs: [], rules: [], debts: [], goals: [], settings: { employers: [] } };
+const state = { accounts: [], allAccounts: [], txs: [], rules: [], debts: [], goals: [], settings: { employers: [] } };
+const ICON = { cash: '💵', bank: '🏦', wallet: '📱', invest: '📈' };
 const METHODS = ['Transferencia', 'Débito', 'Crédito', 'QR', 'Efectivo', 'Otro'];
 const SOURCES = { manual: 'Manual', csv: 'CSV', shortcut: 'Atajo iOS', email: 'Correo' };
 
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); }
 async function load() {
-  state.accounts = (await DB.all('accounts')).filter((a) => !a.archived);
+  state.allAccounts = await DB.all('accounts');
+  state.accounts = state.allAccounts.filter((a) => !a.archived);
   state.txs = (await DB.all('transactions')).sort((a, b) => b.ts.localeCompare(a.ts));
   state.rules = await DB.all('rules');
   state.debts = await DB.all('debts');
@@ -19,7 +21,7 @@ async function load() {
   state.settings.employers = await DB.getSetting('employers', []);
 }
 const acc = (id) => state.accounts.find((a) => a.id === id);
-const accName = (id) => acc(id)?.name || '—';
+const accName = (id) => state.allAccounts.find((a) => a.id === id)?.name || '—';
 const nowYM = () => toLocalInput().slice(0, 7);
 function applyTheme(t) { if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; }
 
@@ -41,7 +43,8 @@ function barsChart(months, data) {
 function home() {
   const ym = nowYM();
   const bal = E.balances(state.accounts, state.txs);
-  const total = Object.values(bal).reduce((a, b) => a + b, 0);
+  const invested = state.accounts.filter((a) => a.type === 'invest').reduce((x, a) => x + (bal[a.id] || 0), 0);
+  const total = Object.values(bal).reduce((a, b) => a + b, 0) - invested;
   const ms = E.monthSummary(state.txs, ym);
   const months = E.lastMonths(ym, 6);
   const series = months.map((m) => E.monthSummary(state.txs, m));
@@ -58,7 +61,7 @@ function home() {
   const urgent = dues.filter((d) => d.direction === 'pay' && d.inDays <= 3);
 
   let h = `<h1>Hola 👋</h1>
-  <div class="card hero"><small>Dinero total disponible</small><div class="big" id="total">${money(total)}</div><small>${monthLabel(ym)}</small></div>`;
+  <div class="card hero"><small>Dinero total disponible</small><div class="big" id="total">${money(total)}</div><small>${invested ? `Más ${money(invested)} invertidos · ` : ''}${monthLabel(ym)}</small></div>`;
   urgent.slice(0, 3).forEach((d) => { h += `<div class="banner alert"><span>⏰ ${d.overdue ? 'Atrasado' : d.inDays === 0 ? 'Vence hoy' : `Vence en ${d.inDays} d`}: ${esc(d.name)} · ${money(d.amount)}</span><button class="sm" data-go="#/deuda?id=${d.debtId}">Ver</button></div>`; });
   if (review) h += `<div class="banner"><span>❓ ${review} movimiento${review > 1 ? 's' : ''} sin categoría clara</span><button class="sm" data-go="#/movimientos?f=review">Revisar</button></div>`;
   pairs.slice(0, 2).forEach(([o, i]) => {
@@ -78,7 +81,7 @@ function home() {
   <div class="row"><span class="grow">🔵 Ahorrado en objetivos</span><span class="amt">${money(av.saved)}</span></div>
   ${dt.owe || dt.owed ? `<div class="row"><span class="grow">Deuda total · me deben</span><span class="amt"><span class="exp">${money(dt.owe)}</span> · <span class="inc">${money(dt.owed)}</span></span></div>` : ''}</div>`;
   h += `<h2>Próximos vencimientos</h2><div class="card">${dues.length ? dues.slice(0, 5).map(M.dueRow).join('') : '<div class="empty">Nada por vencer en 30 días</div>'}</div>`;
-  h += `<h2>Por cuenta</h2><div class="card">${state.accounts.map((a) => `<div class="row"><span class="dot" style="background:${a.color}22">${a.type === 'cash' ? '💵' : a.type === 'bank' ? '🏦' : '📱'}</span><span class="grow">${esc(a.name)}</span><span class="amt">${money(bal[a.id] || 0)}</span></div>`).join('') || '<div class="empty">Agregá tu primera cuenta</div>'}</div>`;
+  h += `<h2>Por cuenta</h2><div class="card">${state.accounts.map((a) => `<div class="row"><span class="dot" style="background:${a.color}22">${ICON[a.type] || '📱'}</span><span class="grow">${esc(a.name)}</span><span class="amt">${money(bal[a.id] || 0)}</span></div>`).join('') || '<div class="empty">Agregá tu primera cuenta</div>'}</div>`;
   h += `<h2>Evolución (6 meses)</h2><div class="card">${barsChart(months, series)}</div>`;
   h += `<h2>Ritmo de gasto</h2><div class="grid"><div class="card"><small class="muted">Hoy</small><div class="amt">${money(rates.today)}</div></div><div class="card"><small class="muted">Últimos 7 días</small><div class="amt">${money(rates.week)}</div></div>
   <div class="card"><small class="muted">Promedio diario</small><div class="amt">${money(rates.perDay)}</div></div><div class="card"><small class="muted">Proyección del mes</small><div class="amt">${money(rates.projectedMonth)}</div></div></div>`;
@@ -184,18 +187,24 @@ function form(params) {
 
 function cuentas() {
   const bal = E.balances(state.accounts, state.txs);
-  view.innerHTML = `<h1>Cuentas</h1><div class="card">${state.accounts.map((a) => `<div class="row" data-a="${a.id}"><span class="dot" style="background:${a.color}22">${a.type === 'cash' ? '💵' : a.type === 'bank' ? '🏦' : '📱'}</span><span class="grow">${esc(a.name)}<br><small class="muted">Saldo inicial ${money(a.initialBalance)}</small></span><span class="amt">${money(bal[a.id])}</span></div>`).join('')}</div>
+  view.innerHTML = `<h1>Cuentas</h1><div class="card">${state.accounts.map((a) => `<div class="row" data-a="${a.id}"><span class="dot" style="background:${a.color}22">${ICON[a.type] || '📱'}</span><span class="grow">${esc(a.name)}${a.type === 'invest' ? '<span class="tag">inversión</span>' : ''}<br><small class="muted">Saldo inicial ${money(a.initialBalance, true)}</small></span><span class="amt">${money(bal[a.id], true)}</span></div>`).join('')}</div>
   <button id="add" style="width:100%">＋ Agregar cuenta o fuente de dinero</button>
-  <p class="muted"><small>Tocá una cuenta para editarla o ajustar su saldo inicial (el dinero que ya tenías antes de usar la app).</small></p>`;
-  const edit = async (a) => {
-    const name = prompt('Nombre de la cuenta', a?.name || ''); if (!name) return;
-    const init = prompt('Saldo inicial en pesos (lo que tenés hoy)', a ? a.initialBalance / 100 : '0'); if (init === null) return;
-    const type = a?.type || (/efectivo/i.test(name) ? 'cash' : /banco/i.test(name) ? 'bank' : 'wallet');
-    await DB.put('accounts', { color: '#6b7280', ...(a || { id: DB.uid(), type, archived: false }), name, initialBalance: E.parseMoney(init) || 0 });
-    await refresh();
+  <p class="muted"><small>Tocá una cuenta para editarla, cambiar su saldo inicial (lo que tenías antes de usar la app) u ocultarla. Las cuentas de inversión no cuentan como dinero para gastar.</small></p>`;
+  $('#add').onclick = () => (location.hash = '#/cuenta-form');
+  view.querySelectorAll('[data-a]').forEach((r) => r.onclick = () => (location.hash = `#/cuenta-form?id=${r.dataset.a}`));
+}
+function cuentaForm(params) {
+  const a = state.accounts.find((x) => x.id === params.get('id')), v = a || { name: '', type: 'wallet', initialBalance: 0, color: '#6b7280' };
+  view.innerHTML = `<h1>${a ? 'Editar cuenta' : 'Nueva cuenta'}</h1><form id="f"><label>Nombre</label><input id="name" required value="${esc(v.name)}">
+  <label>Tipo</label><select id="type">${[['wallet', '📱 Billetera virtual'], ['bank', '🏦 Cuenta bancaria'], ['cash', '💵 Efectivo'], ['invest', '📈 Inversión (no es dinero para gastar)']].map(([k, l]) => `<option value="${k}" ${k === v.type ? 'selected' : ''}>${l}</option>`).join('')}</select>
+  <label>Saldo inicial en pesos (lo que tenés hoy)</label><input id="init" inputmode="decimal" value="${(v.initialBalance / 100).toString().replace('.', ',')}">
+  <div style="display:flex;gap:10px;margin-top:20px"><button style="flex:1">Guardar</button>${a ? '<button type="button" class="sec" id="arch">Ocultar</button>' : ''}</div></form>`;
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    await DB.put('accounts', { ...(a || { id: DB.uid(), archived: false }), color: v.color, name: $('#name').value.trim(), type: $('#type').value, initialBalance: E.parseMoney($('#init').value || '0') || 0 });
+    await refresh(); location.hash = '#/cuentas'; toast('Cuenta guardada ✔');
   };
-  $('#add').onclick = () => edit();
-  view.querySelectorAll('[data-a]').forEach((r) => r.onclick = () => edit(state.accounts.find((a) => a.id === r.dataset.a)));
+  const ar = $('#arch'); if (ar) ar.onclick = async () => { if (confirm(`¿Ocultar "${a.name}"? No se borran sus movimientos, pero deja de sumar al total.`)) { await DB.put('accounts', { ...a, archived: true }); await refresh(); location.hash = '#/cuentas'; } };
 }
 
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
@@ -230,7 +239,7 @@ async function route() {
   const [path, q] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(q || '');
   const R = { '/': ['home', home], '/movimientos': ['movimientos', movimientos], '/nuevo': ['nuevo', form], '/deudas': ['deudas', M.deudas], '/deuda': ['deudas', M.deuda], '/deuda-form': ['deudas', M.deudaForm],
-    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos] };
+    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos] };
   const [tab, fn] = R[path] || R['/'];
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   fn(params);

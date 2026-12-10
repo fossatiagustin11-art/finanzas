@@ -8,7 +8,7 @@ let ctx;
 export const init = (c) => { ctx = c; };
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const dlabel = (d) => { const [, m, day] = d.split('-').map(Number); return `${day} ${MONTHS[m - 1].slice(0, 3)}`; };
-const accOpts = () => ctx.state.accounts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+const accOpts = () => ctx.state.accounts.filter((a) => a.type !== 'invest').map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
 const go = (h) => (location.hash = h);
 const dueWhen = (d) => (d.overdue ? `<span class="exp">Atrasada ${-d.inDays} d</span>` : d.inDays === 0 ? '<b>Hoy</b>' : d.inDays === 1 ? 'Mañana' : `En ${d.inDays} días`);
 
