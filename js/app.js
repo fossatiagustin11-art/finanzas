@@ -2,6 +2,8 @@ import * as DB from './db.js';
 import * as E from './engine.js';
 import * as M from './modules.js';
 import * as I from './importer.js';
+import * as F from './features.js';
+import * as S from './insights.js';
 import { VERSION } from './version.js';
 import { money, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
 
@@ -23,6 +25,7 @@ async function load() {
   state.settings.employers = await DB.getSetting('employers', []);
   state.settings.myNames = await DB.getSetting('myNames', []);
   state.settings.incomeWords = await DB.getSetting('incomeWords', []);
+  state.settings.budgets = await DB.getSetting('budgets', {});
 }
 const acc = (id) => state.accounts.find((a) => a.id === id);
 const accName = (id) => state.allAccounts.find((a) => a.id === id)?.name || '—';
@@ -85,6 +88,7 @@ function home() {
   <div class="row"><span class="grow">🟠 Comprometido (próx. 30 días)</span><span class="amt">${money(av.committed)}</span></div>
   <div class="row"><span class="grow">🔵 Ahorrado en objetivos</span><span class="amt">${money(av.saved)}</span></div>
   ${dt.owe || dt.owed ? `<div class="row"><span class="grow">Deuda total · me deben</span><span class="amt"><span class="exp">${money(dt.owe)}</span> · <span class="inc">${money(dt.owed)}</span></span></div>` : ''}</div>`;
+  h += F.homeCards(total);
   h += `<h2>Próximos vencimientos</h2><div class="card">${dues.length ? dues.slice(0, 5).map(M.dueRow).join('') : '<div class="empty">Nada por vencer en 30 días</div>'}</div>`;
   h += `<h2>Por cuenta</h2><div class="card">${state.accounts.map((a) => `<div class="row"><span class="dot" style="background:${a.color}22">${ICON[a.type] || '📱'}</span><span class="grow">${esc(a.name)}</span><span class="amt">${money(bal[a.id] || 0)}</span></div>`).join('') || '<div class="empty">Agregá tu primera cuenta</div>'}</div>`;
   h += `<h2>Evolución (6 meses)</h2><div class="card">${barsChart(months, series)}</div>`;
@@ -112,16 +116,47 @@ function txRow(t) {
   return `<div class="row" data-id="${t.id}"><span class="dot">${isT ? '🔁' : c?.icon || '📦'}</span><span class="grow"><div class="t">${esc(t.description || (isT ? 'Transferencia propia' : c?.name || ''))}${t.status === 'review' ? '<span class="tag rev">revisar</span>' : ''}</div><small class="muted">${dateLabel(t.ts)} · ${sub}</small></span><span class="amt ${cls}">${sign}${money(t.amount, true)}</span></div>`;
 }
 
+const mf = { q: '', type: 'all', status: '', accountId: '', categoryId: '', from: '', to: '', min: '', max: '', limit: 100, adv: false };
 function movimientos(params) {
-  const f = params.get('f') || 'all';
-  let list = state.txs;
-  if (f === 'review') list = list.filter((t) => t.status === 'review');
-  else if (['income', 'expense', 'transfer'].includes(f)) list = list.filter((t) => t.type === f);
-  const chip = (k, l) => `<button class="${f === k ? 'on' : ''}" data-f="${k}">${l}</button>`;
-  view.innerHTML = `<h1>Movimientos</h1><div class="chips">${chip('all', 'Todos')}${chip('review', '❓ Por revisar')}${chip('expense', 'Gastos')}${chip('income', 'Ingresos')}${chip('transfer', 'Transferencias')}</div>
-  <div class="card">${list.length ? list.slice(0, 300).map(txRow).join('') : '<div class="empty">No hay movimientos</div>'}</div>`;
-  view.querySelectorAll('[data-f]').forEach((b) => b.onclick = () => (location.hash = `#/movimientos?f=${b.dataset.f}`));
-  view.querySelectorAll('.row[data-id]').forEach((r) => r.onclick = () => (location.hash = `#/nuevo?id=${r.dataset.id}`));
+  const f0 = params.get('f');
+  if (f0) { mf.status = f0 === 'review' ? 'review' : ''; mf.type = ['income', 'expense', 'transfer'].includes(f0) ? f0 : 'all'; }
+  const names = Object.fromEntries(state.allAccounts.map((a) => [a.id, a.name]));
+  const chip = (k, l, on) => `<button class="${on ? 'on' : ''}" data-f="${k}">${l}</button>`;
+  const filtered = () => S.searchTxs(state.txs, { ...mf, min: mf.min ? E.parseMoney(mf.min) : null, max: mf.max ? E.parseMoney(mf.max) : null }, names);
+  const nAdv = ['accountId', 'categoryId', 'from', 'to', 'min', 'max'].filter((k) => mf[k]).length;
+  view.innerHTML = `<h1>Movimientos</h1>
+  <input id="q" type="search" placeholder="🔎 Buscar comercio, categoría, cuenta o importe" value="${esc(mf.q)}" autocomplete="off" style="margin-bottom:10px">
+  <div class="chips" id="chips">${chip('all', 'Todos', mf.type === 'all' && !mf.status)}${chip('review', '❓ Por revisar', mf.status === 'review')}${chip('expense', 'Gastos', mf.type === 'expense')}${chip('income', 'Ingresos', mf.type === 'income')}${chip('transfer', 'Transferencias', mf.type === 'transfer')}${chip('adv', `⚙ Filtros${nAdv ? ` (${nAdv})` : ''}`, mf.adv || nAdv)}</div>
+  <div id="advbox" class="card" ${mf.adv ? '' : 'hidden'}>
+    <label style="margin-top:0">Cuenta</label><select id="f-acc"><option value="">Todas</option>${state.allAccounts.map((a) => `<option value="${a.id}" ${mf.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
+    <label>Categoría</label><select id="f-cat"><option value="">Todas</option>${E.CATEGORIES.map((c) => `<option value="${c.id}" ${mf.categoryId === c.id ? 'selected' : ''}>${c.icon} ${c.name}</option>`).join('')}</select>
+    <div class="grid"><div><label>Desde</label><input type="date" id="f-from" value="${mf.from}"></div><div><label>Hasta</label><input type="date" id="f-to" value="${mf.to}"></div>
+    <div><label>Importe mínimo</label><input id="f-min" inputmode="decimal" placeholder="$" value="${esc(mf.min)}"></div><div><label>Importe máximo</label><input id="f-max" inputmode="decimal" placeholder="$" value="${esc(mf.max)}"></div></div>
+    <div style="display:flex;gap:10px;margin-top:14px"><button class="sec" id="f-clear" style="flex:1">Limpiar filtros</button><button class="sec" id="f-csv" style="flex:1">Exportar resultado</button></div></div>
+  <div id="res"></div>`;
+  const renderList = () => {
+    const list = filtered(), t = S.totalsOf(list), shown = list.slice(0, mf.limit);
+    $('#res').innerHTML = `${list.length ? `<div class="card" style="display:flex;justify-content:space-between;gap:8px;font-size:13px"><span><b>${list.length}</b> movimiento${list.length > 1 ? 's' : ''}</span><span class="inc">+${money(t.income)}</span><span class="exp">−${money(t.expense)}</span></div>` : ''}
+    <div class="card">${shown.length ? shown.map(txRow).join('') : '<div class="empty">No hay movimientos con esos filtros</div>'}</div>${list.length > shown.length ? `<button class="sec" id="more" style="width:100%">Ver más (${list.length - shown.length} restantes)</button>` : ''}`;
+    $('#res').querySelectorAll('.row[data-id]').forEach((r) => r.onclick = () => (location.hash = `#/nuevo?id=${r.dataset.id}`));
+    const more = $('#more'); if (more) more.onclick = () => { mf.limit += 100; renderList(); };
+  };
+  renderList();
+  $('#q').oninput = (e) => { mf.q = e.target.value; mf.limit = 100; renderList(); };
+  $('#chips').onclick = (e) => {
+    const k = e.target.dataset?.f; if (!k) return;
+    if (k === 'adv') { mf.adv = !mf.adv; return movimientos(new URLSearchParams()); }
+    mf.status = k === 'review' ? 'review' : ''; mf.type = ['income', 'expense', 'transfer'].includes(k) ? k : 'all'; mf.limit = 100;
+    movimientos(new URLSearchParams());
+  };
+  const bind = (id, key) => { $(id).onchange = (e) => { mf[key] = e.target.value; mf.limit = 100; renderList(); }; };
+  bind('#f-acc', 'accountId'); bind('#f-cat', 'categoryId'); bind('#f-from', 'from'); bind('#f-to', 'to'); bind('#f-min', 'min'); bind('#f-max', 'max');
+  $('#f-clear').onclick = () => { Object.assign(mf, { q: '', type: 'all', status: '', accountId: '', categoryId: '', from: '', to: '', min: '', max: '', limit: 100 }); movimientos(new URLSearchParams()); };
+  $('#f-csv').onclick = () => {
+    const rows = [['fecha', 'tipo', 'importe', 'cuenta', 'cuenta_destino', 'categoria', 'descripcion']];
+    filtered().forEach((t) => rows.push([t.ts, t.type, (t.amount / 100).toFixed(2), accName(t.accountId), t.toAccountId ? accName(t.toAccountId) : '', E.catById(t.categoryId)?.name || '', t.description]));
+    download(`movimientos-filtrados-${toLocalInput().slice(0, 10)}.csv`, '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
+  };
 }
 
 function form(params) {
@@ -250,7 +285,8 @@ async function route() {
   const [path, q] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(q || '');
   const R = { '/': ['home', home], '/movimientos': ['movimientos', movimientos], '/nuevo': ['nuevo', form], '/deudas': ['deudas', M.deudas], '/deuda': ['deudas', M.deuda], '/deuda-form': ['deudas', M.deudaForm],
-    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos], '/escanear': ['nuevo', I.escanear], '/pegar': ['nuevo', I.pegar] };
+    '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos], '/escanear': ['nuevo', I.escanear], '/pegar': ['nuevo', I.pegar],
+    '/presupuestos': ['mas', F.presupuestos], '/presupuestos-form': ['mas', F.presupuestosForm], '/fijos': ['mas', F.fijos], '/informes': ['mas', F.informes], '/salud': ['mas', F.salud] };
   const [tab, fn] = R[path] || R['/'];
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   fn(params);
@@ -260,7 +296,7 @@ async function refresh() { await load(); await route(); }
 window.addEventListener('hashchange', route);
 
 (async () => {
-  M.init({ state, view, refresh, toast, accName }); I.init({ state, view, refresh, toast, accName });
+  M.init({ state, view, refresh, toast, accName }); I.init({ state, view, refresh, toast, accName }); F.init({ state, view, refresh, toast, accName });
   await DB.seedIfEmpty();
   applyTheme(await DB.getSetting('theme', 'auto'));
   await load(); await route();
