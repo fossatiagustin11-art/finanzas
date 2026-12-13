@@ -3,10 +3,12 @@ import {Composition} from 'remotion';
 import {Main, TOTAL} from './Main';
 import {FmMain, FM_TOTAL} from './Fm';
 import {Fm2, FM2_TOTAL} from './Fm2';
+import {Fm3, FM3_TOTAL} from './Fm3';
 export const Root: React.FC = () => (
   <>
     <Composition id="Main" component={Main} durationInFrames={TOTAL} fps={30} width={1080} height={1920} />
     <Composition id="FM" component={FmMain} durationInFrames={FM_TOTAL} fps={30} width={1080} height={1920} />
     <Composition id="FM2" component={Fm2} durationInFrames={FM2_TOTAL} fps={30} width={1080} height={1920} />
+    <Composition id="FM3" component={Fm3} durationInFrames={FM3_TOTAL} fps={30} width={1080} height={1920} />
   </>
 );
