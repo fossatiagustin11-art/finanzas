@@ -1,2 +1,2 @@
-{"name":"finanzas-video","private":true,"scripts":{"render":"remotion render src/index.ts Main out/finanzas.mp4 --browser-executable=/opt/pw-browsers/chromium --chrome-mode=chrome-for-testing --concurrency=4"},
+{"name":"finanzas-video","private":true,"scripts":{"render":"remotion render src/index.ts Main out/finanzas.mp4 --browser-executable=/opt/pw-browsers/chromium --chrome-mode=chrome-for-testing --concurrency=4 --codec=h264 --audio-codec=aac"},
 "dependencies":{"remotion":"4.0.250","@remotion/cli":"4.0.250","react":"18.3.1","react-dom":"18.3.1"},"devDependencies":{"typescript":"5.5.4","@types/react":"18.3.3"}}

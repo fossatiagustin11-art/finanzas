@@ -1,5 +1,6 @@
 import React from 'react';
-import {AbsoluteFill, Sequence, interpolate, spring, useCurrentFrame, useVideoConfig, Easing} from 'remotion';
+import timings from './timings.json';
+import {AbsoluteFill, Audio, staticFile, Sequence, interpolate, spring, useCurrentFrame, useVideoConfig, Easing} from 'remotion';
 
 const G = '#2ea36b', BG = '#0f1115', CARD = '#1a1d24', TXT = '#eef0f3', MUTED = '#8b93a1', RED = '#e5484d', AMB = '#f59e0b';
 const FONT = 'Inter, "Helvetica Neue", Arial, sans-serif';
@@ -9,22 +10,32 @@ type S = {dur: number; caption: string; hi: number[]; tag: string; body: React.F
 const clamp = {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'} as const;
 const ease = Easing.out(Easing.cubic);
 
-const Caption: React.FC<{text: string; hi: number[]; dur: number}> = ({text, hi, dur}) => {
-  const f = useCurrentFrame();
-  const words = text.split(' ');
-  const per = Math.min(9, (dur - 20) / words.length);
-  const idx = Math.min(words.length - 1, Math.max(0, Math.floor((f - 6) / per)));
-  const w = words[idx];
-  const on = f > 4;
-  const sc = spring({frame: f - 6 - idx * per, fps: 30, config: {damping: 12}, durationInFrames: 12});
+type W = {w: string; s: number; e: number; scene: number};
+const words = timings as W[];
+const chunks: W[][] = [];
+{ let cur: W[] = [];
+  words.forEach((w, i) => { cur.push(w);
+    const end = /[.:,]$/.test(w.w) || cur.length >= 3 || (words[i + 1] && words[i + 1].scene !== w.scene);
+    if (end) { chunks.push(cur); cur = []; } });
+  if (cur.length) chunks.push(cur); }
+
+const Caption: React.FC = () => {
+  const t = useCurrentFrame() / 30;
+  let ci = -1;
+  chunks.forEach((c, i) => { if (t >= c[0].s - 0.05) ci = i; });
+  const c = chunks[ci];
+  if (!c) return null;
+  const last = c[c.length - 1];
+  const next = chunks[ci + 1];
+  if (t > last.e + 0.5 && (!next || next.scene !== last.scene || t > last.e + 0.5)) return null;
+  const pop = interpolate(t - c[0].s, [0, 0.12], [0.9, 1], clamp);
   return (
-    <div style={{height: 420, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 60px', textAlign: 'center'}}>
-      {on && (
-        <span style={{fontSize: 130, fontWeight: 800, color: hi.includes(idx) ? '#fff' : '#9aa1ad',
-          transform: `scale(${0.85 + 0.15 * sc})`, padding: '0 20px', letterSpacing: -3,
-          border: hi.includes(idx) ? `4px solid ${G}` : '4px solid transparent', borderRadius: 14,
-          background: hi.includes(idx) ? 'rgba(46,163,107,.18)' : 'none'}}>{w}</span>
-      )}
+    <div style={{position: 'absolute', top: 230, left: 0, right: 0, height: 420, display: 'flex', alignItems: 'center', justifyContent: 'center',
+      flexWrap: 'nowrap', gap: '0 12px', padding: '0 50px', textAlign: 'center', transform: `scale(${pop})`}}>
+      {c.map((w, i) => { const on = t >= w.s && t < w.e + 0.08; const done = t >= w.e;
+        return <span key={i} style={{fontSize: c.length > 2 ? 86 : 120, whiteSpace: 'nowrap', fontWeight: 800, letterSpacing: -3, padding: '0 16px', borderRadius: 14,
+          color: on ? '#fff' : done ? '#cfd4dc' : '#6b7280', border: `4px solid ${on ? G : 'transparent'}`,
+          background: on ? 'rgba(46,163,107,.22)' : 'none'}}>{w.w.replace(/[.:,]$/, '')}</span>; })}
     </div>
   );
 };
@@ -118,7 +129,7 @@ const SceneView: React.FC<{s: S}> = ({s}) => {
   return (
     <AbsoluteFill style={{opacity: out}}>
       <div style={{height: 230}} />
-      <Caption text={s.caption} hi={s.hi} dur={s.dur} />
+      <div style={{height: 420}} />
       <div style={{height: 70}} />
       <s.body p={p} />
     </AbsoluteFill>
@@ -131,7 +142,9 @@ export const Main: React.FC = () => {
   return (
     <AbsoluteFill style={{background: BG, fontFamily: FONT}}>
       <AbsoluteFill style={{background: `radial-gradient(circle at 50% ${30 + Math.sin(f / 60) * 5}%, rgba(46,163,107,.16), transparent 55%)`}} />
+      <Audio src={staticFile('voz.wav')} />
       {scenes.map((s, i) => { const a = from; from += s.dur; return <Sequence key={i} from={a} durationInFrames={s.dur}><SceneView s={s} /></Sequence>; })}
+      <Caption />
       <div style={{position: 'absolute', top: 90, width: '100%', textAlign: 'center', fontSize: 34, letterSpacing: 8, color: '#4b5361', fontWeight: 700}}>FINANZAS</div>
       <div style={{position: 'absolute', bottom: 0, left: 0, height: 10, width: `${f / TOTAL * 100}%`, background: G}} />
     </AbsoluteFill>
