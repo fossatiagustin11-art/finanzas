@@ -87,7 +87,7 @@ const Stage: React.FC = () => {
   const [s, d] = SC[si]; const lf = f - s;
   const intro = interpolate(lf, [0, 22], [0, 1], {...clamp, easing: Easing.out(Easing.back(1.6))});
   const outro = interpolate(lf, [d - 8, d], [1, 0], clamp);
-  const sc = Math.max(0.0001, intro * outro);
+  const sc = Math.max(0.03, intro * outro);
   const bob = Math.sin(f / 18) * 0.12;
   const spin = Math.sin(lf / 28) * 0.55 + 0.25;
   let obj: React.ReactNode = null; let scale = 0.85;
@@ -100,7 +100,7 @@ const Stage: React.FC = () => {
   const key = si === 1 ? Math.min(4, Math.max(0, Math.floor((lf - 14) / 36))) : si;
   const kl = si === 1 ? ((lf - 14) % 36 + 36) % 36 : lf;
   const swap = si === 1 ? interpolate(kl, [0, 10], [0, 1], {...clamp, easing: Easing.out(Easing.back(1.8))}) : 1;
-  return <group position={[0, OBJ_Y + bob, 0]} scale={sc * scale * swap} rotation={[0, si === 5 ? 0 : spin, 0]} key={key}>{obj}</group>;
+  return <group position={[0, OBJ_Y + bob, 0]} scale={sc * scale * Math.max(0.05, swap)} rotation={[0, si === 5 ? 0 : spin, 0]} key={key}>{obj}</group>;
 };
 
 /* ---------- text layer ---------- */
