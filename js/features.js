@@ -9,6 +9,7 @@ let ctx;
 export const init = (c) => { ctx = c; };
 const go = (h) => (location.hash = h);
 const todayStr = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const addDays = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
 const dlabel = (d) => { const [, m, day] = d.split('-').map(Number); return `${day} ${MONTHS[m - 1].slice(0, 3)}`; };
 const pct = (x, d = 0) => `${(x * 100).toFixed(d).replace('.', ',')}%`;
 const PALETTE = ['#2ea36b', '#4c8dff', '#f59e0b', '#e5484d', '#a06bff', '#14b8a6', '#ec4899', '#84cc16', '#f97316', '#64748b', '#06b6d4', '#d946ef', '#a3a3a3'];
@@ -50,6 +51,9 @@ function gauge(score) {
 export function homeCards(total) {
   const { state } = ctx, { today, ym, recurring, recurringIncome, bs } = derive();
   let h = '';
+  if (state.txs.length < 3) h += `<div class="card welcome"><b>Empezá en 3 pasos</b><ol><li>Registrá tu primer gasto con <b>＋</b> o pegá un comprobante.</li><li>Poné tus saldos en <a href="#/cuentas">Cuentas</a>.</li><li>Fijá un tope en <a href="#/presupuestos">Presupuestos</a>.</li></ol><small class="muted">Todo queda en tu teléfono. Podés bloquear la app con PIN en Ajustes.</small></div>`;
+  const soon = recurring.filter((r) => r.nextDate <= addDays(today, 10)).sort((a, b) => a.nextDate.localeCompare(b.nextDate)).slice(0, 4);
+  if (soon.length) h += `<h2>Pagos fijos que vienen</h2><div class="card">${soon.map((r) => { const c = E.catById(r.categoryId) || { icon: '📦' }; return `<div class="row"><span class="dot">${c.icon}</span><span class="grow">${esc(r.name)}<br><small class="muted">${r.late ? 'Debería haber caído' : 'Estimado'} · ${dlabel(r.nextDate)}</small></span><span class="amt">${money(r.amount)}</span></div>`; }).join('')}<div style="margin-top:8px"><button class="sec sm" data-go="#/fijos">Ver gastos fijos</button></div></div>`;
   const fc = I.forecastEndOfMonth(total, state.txsA, state.debts, today, recurring, recurringIncome);
   if (state.txsA.length >= 5) {
     h += `<h2>Cómo cerrás el mes</h2><div class="card"><div class="row" style="border:0;padding-top:0"><span class="grow"><small class="muted">Proyección a fin de ${monthLabel(ym)}</small><div class="big ${fc.projected < 0 ? 'exp' : ''}">${money(fc.projected)}</div></span></div>

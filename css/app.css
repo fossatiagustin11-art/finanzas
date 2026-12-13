@@ -50,3 +50,9 @@ button:disabled{opacity:.4}
 .lk-pad{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.lk-pad button{height:64px;border-radius:50%;font-size:26px;font-weight:500;background:var(--card);color:var(--text);box-shadow:var(--shadow)}.lk-pad button.ghost{background:transparent;box-shadow:none}
 .lockbox.shake{animation:shake .35s}@keyframes shake{20%{transform:translateX(-10px)}40%{transform:translateX(10px)}60%{transform:translateX(-6px)}80%{transform:translateX(6px)}}
 body.locked main,body.locked nav#tabs{visibility:hidden}
+
+/* accesibilidad y bienvenida */
+:focus-visible{outline:3px solid var(--accent,#4c8dff);outline-offset:2px;border-radius:8px}
+button,a,[data-go]{-webkit-tap-highlight-color:transparent}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+.welcome ol{margin:8px 0 10px;padding-left:20px;line-height:1.7}.welcome a{color:var(--accent,#4c8dff);font-weight:600}

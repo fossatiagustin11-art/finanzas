@@ -401,7 +401,7 @@ async function route() {
     '/mas': ['mas', M.mas], '/cuentas': ['mas', cuentas], '/cuenta-form': ['mas', cuentaForm], '/ajustes': ['mas', ajustes], '/ahorros': ['mas', M.ahorros], '/ahorro': ['mas', M.ahorro], '/ahorro-form': ['mas', M.ahorroForm], '/vencimientos': ['mas', M.vencimientos], '/escanear': ['nuevo', I.escanear], '/pegar': ['nuevo', I.pegar],
     '/presupuestos': ['mas', F.presupuestos], '/presupuestos-form': ['mas', F.presupuestosForm], '/fijos': ['mas', F.fijos], '/informes': ['mas', F.informes], '/salud': ['mas', F.salud] };
   const [tab, fn] = R[path] || R['/'];
-  document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+  document.querySelectorAll('#tabs a').forEach((a) => { a.classList.toggle('on', a.dataset.tab === tab); a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
   fn(params);
   scrollTo(0, 0);
 }
