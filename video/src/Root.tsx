@@ -2,9 +2,11 @@ import React from 'react';
 import {Composition} from 'remotion';
 import {Main, TOTAL} from './Main';
 import {FmMain, FM_TOTAL} from './Fm';
+import {Fm2, FM2_TOTAL} from './Fm2';
 export const Root: React.FC = () => (
   <>
     <Composition id="Main" component={Main} durationInFrames={TOTAL} fps={30} width={1080} height={1920} />
     <Composition id="FM" component={FmMain} durationInFrames={FM_TOTAL} fps={30} width={1080} height={1920} />
+    <Composition id="FM2" component={Fm2} durationInFrames={FM2_TOTAL} fps={30} width={1080} height={1920} />
   </>
 );
