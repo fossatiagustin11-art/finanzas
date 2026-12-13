@@ -115,3 +115,25 @@ test('búsqueda: texto sin tildes, cuenta, categoría, fechas, importes', () => 
   assert.equal(I.searchTxs(txs, { q: '25000' }, names).length, 1);
   const t = I.totalsOf(txs); assert.equal(t.expense, C(26500)); assert.equal(t.income, C(900));
 });
+
+import * as E from '../js/engine.js';
+test('monedas: saldo en dólares, transferencia con monto recibido y total en pesos', () => {
+  const accs = [{ id: 'a1', initialBalance: C(100000), currency: 'ARS' }, { id: 'u1', initialBalance: C(500), currency: 'USD' }];
+  const txs = [tx('transfer', 150000, '2026-12-02T10:00:00Z', '', null, { toAccountId: 'u1', toAmount: C(100) })];
+  const b = E.balances(accs, txs);
+  assert.equal(b.a1, C(100000) - C(150000)); assert.equal(b.u1, C(600));
+  assert.equal(I.totalArs(accs, b, 1500), C(-50000) + C(600) * 1500);
+  assert.equal(I.totalArs(accs, b, 0), C(-50000)); // sin cotización los dólares no suman (no se inventa un valor)
+});
+test('monedas: movimientos de cuentas en dólares se convierten a pesos para informes', () => {
+  const accs = [{ id: 'a1', currency: 'ARS' }, { id: 'u1', currency: 'USD' }];
+  const txs = [tx('expense', 10, '2026-12-02T10:00:00Z', 'Netflix US', 'servicios', { accountId: 'u1' }), tx('expense', 1000, '2026-12-02T10:00:00Z', 'Coto', 'alimentacion')];
+  const conv = I.convertTxs(txs, accs, 1500);
+  assert.equal(conv[0].amount, C(10) * 1500); assert.equal(conv[0].native, C(10)); assert.equal(conv[1].amount, C(1000));
+  assert.equal(E.monthSummary(conv, '2026-12').expense, C(15000) + C(1000));
+  assert.equal(txs[0].amount, C(10)); // no muta el original
+});
+test('monedas: patrimonio mensual convierte las cuentas en dólares', () => {
+  const accs = [{ id: 'u1', initialBalance: C(100), currency: 'USD' }];
+  assert.deepEqual(I.netWorthSeries(accs, [], ['2026-12'], 1200).map((x) => x.total), [C(100) * 1200]);
+});

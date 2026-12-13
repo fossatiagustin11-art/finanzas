@@ -5,11 +5,11 @@ import * as I from './importer.js';
 import * as F from './features.js';
 import * as S from './insights.js';
 import { VERSION } from './version.js';
-import { money, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
+import { money, moneyC, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const state = { accounts: [], allAccounts: [], txs: [], rules: [], debts: [], goals: [], settings: { employers: [] } };
+const state = { accounts: [], allAccounts: [], txs: [], txsA: [], rules: [], debts: [], goals: [], settings: { employers: [] } };
 const ICON = { cash: '💵', bank: '🏦', wallet: '📱', invest: '📈' };
 const METHODS = ['Transferencia', 'Débito', 'Crédito', 'QR', 'Efectivo', 'Otro'];
 const SOURCES = { manual: 'Manual', csv: 'CSV', scan: 'Captura/comprobante', shortcut: 'Atajo iOS', email: 'Correo' };
@@ -26,8 +26,14 @@ async function load() {
   state.settings.myNames = await DB.getSetting('myNames', []);
   state.settings.incomeWords = await DB.getSetting('incomeWords', []);
   state.settings.budgets = await DB.getSetting('budgets', {});
+  state.settings.usdRate = await DB.getSetting('usdRate', 0);
+  state.settings.usdRateInfo = await DB.getSetting('usdRateInfo', null);
+  state.txsA = S.convertTxs(state.txs, state.allAccounts, state.settings.usdRate); // importes en pesos, para totales e informes
 }
 const acc = (id) => state.accounts.find((a) => a.id === id);
+const curOf = (id) => S.currencyOf(state.allAccounts.find((a) => a.id === id));
+const rate = () => state.settings.usdRate || 0;
+const hasUsd = () => state.accounts.some((a) => S.currencyOf(a) === 'USD');
 const accName = (id) => state.allAccounts.find((a) => a.id === id)?.name || '—';
 const nowYM = () => toLocalInput().slice(0, 7);
 function applyTheme(t) { if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; }
@@ -50,15 +56,15 @@ function barsChart(months, data) {
 function home() {
   const ym = nowYM();
   const bal = E.balances(state.accounts, state.txs);
-  const invested = state.accounts.filter((a) => a.type === 'invest').reduce((x, a) => x + (bal[a.id] || 0), 0);
-  const total = Object.values(bal).reduce((a, b) => a + b, 0) - invested;
-  const ms = E.monthSummary(state.txs, ym);
+  const invested = S.totalArs(state.accounts.filter((a) => a.type === 'invest'), bal, rate());
+  const total = S.totalArs(state.accounts, bal, rate()) - invested;
+  const ms = E.monthSummary(state.txsA, ym);
   const months = E.lastMonths(ym, 6);
-  const series = months.map((m) => E.monthSummary(state.txs, m));
-  const rates = E.spendingRates(state.txs, new Date());
+  const series = months.map((m) => E.monthSummary(state.txsA, m));
+  const rates = E.spendingRates(state.txsA, new Date());
   const review = state.txs.filter((t) => t.status === 'review').length;
   const pairs = E.suggestTransferPairs(state.txs.filter((t) => t.type !== 'transfer'));
-  const over = E.overspendingCategories(state.txs, ym);
+  const over = E.overspendingCategories(state.txsA, ym);
   const topCats = Object.entries(ms.byCat).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const topMax = topCats[0]?.[1] || 1;
   const todayS = toLocalInput().slice(0, 10);
@@ -70,6 +76,7 @@ function home() {
   let h = `<h1>Hola 👋</h1>
   <div class="card hero"><small>Dinero total disponible</small><div class="big" id="total">${money(total)}</div><small>${invested ? `Más ${money(invested)} invertidos · ` : ''}${monthLabel(ym)}</small></div>`;
   h += `<div style="display:flex;gap:10px;margin:12px 0"><button class="sec" style="flex:1" data-go="#/pegar">📋 Pegar del Atajo</button><button class="sec" style="flex:1" data-go="#/escanear">📷 Escanear</button></div>`;
+  if (hasUsd() && !rate()) h += `<div class="banner alert"><span>💵 Tenés cuentas en dólares: cargá la cotización para sumarlas a tu total.</span><button class="sm" data-go="#/ajustes">Cargar</button></div>`;
   urgent.slice(0, 3).forEach((d) => { h += `<div class="banner alert"><span>⏰ ${d.overdue ? 'Atrasado' : d.inDays === 0 ? 'Vence hoy' : `Vence en ${d.inDays} d`}: ${esc(d.name)} · ${money(d.amount)}</span><button class="sm" data-go="#/deuda?id=${d.debtId}">Ver</button></div>`; });
   if (review) h += `<div class="banner"><span>❓ ${review} movimiento${review > 1 ? 's' : ''} sin categoría clara</span><button class="sm" data-go="#/movimientos?f=review">Revisar</button></div>`;
   pairs.slice(0, 2).forEach(([o, i]) => {
@@ -90,7 +97,7 @@ function home() {
   ${dt.owe || dt.owed ? `<div class="row"><span class="grow">Deuda total · me deben</span><span class="amt"><span class="exp">${money(dt.owe)}</span> · <span class="inc">${money(dt.owed)}</span></span></div>` : ''}</div>`;
   h += F.homeCards(total);
   h += `<h2>Próximos vencimientos</h2><div class="card">${dues.length ? dues.slice(0, 5).map(M.dueRow).join('') : '<div class="empty">Nada por vencer en 30 días</div>'}</div>`;
-  h += `<h2>Por cuenta</h2><div class="card">${state.accounts.map((a) => `<div class="row"><span class="dot" style="background:${a.color}22">${ICON[a.type] || '📱'}</span><span class="grow">${esc(a.name)}</span><span class="amt">${money(bal[a.id] || 0)}</span></div>`).join('') || '<div class="empty">Agregá tu primera cuenta</div>'}</div>`;
+  h += `<h2>Por cuenta</h2><div class="card">${state.accounts.map((a) => `<div class="row"><span class="dot" style="background:${a.color}22">${ICON[a.type] || '📱'}</span><span class="grow">${esc(a.name)}</span><span class="amt">${moneyC(bal[a.id] || 0, S.currencyOf(a))}${S.currencyOf(a) === 'USD' && rate() ? `<br><small class="muted">≈ ${money(S.toArs(bal[a.id] || 0, 'USD', rate()))}</small>` : ''}</span></div>`).join('') || '<div class="empty">Agregá tu primera cuenta</div>'}</div>`;
   h += `<h2>Evolución (6 meses)</h2><div class="card">${barsChart(months, series)}</div>`;
   h += `<h2>Ritmo de gasto</h2><div class="grid"><div class="card"><small class="muted">Hoy</small><div class="amt">${money(rates.today)}</div></div><div class="card"><small class="muted">Últimos 7 días</small><div class="amt">${money(rates.week)}</div></div>
   <div class="card"><small class="muted">Promedio diario</small><div class="amt">${money(rates.perDay)}</div></div><div class="card"><small class="muted">Proyección del mes</small><div class="amt">${money(rates.projectedMonth)}</div></div></div>`;
@@ -113,7 +120,7 @@ function txRow(t) {
   const sign = t.type === 'income' ? '+' : t.type === 'expense' ? '−' : '';
   const cls = t.type === 'income' ? 'inc' : t.type === 'expense' ? 'exp' : '';
   const sub = isT ? `${esc(accName(t.accountId))} → ${esc(accName(t.toAccountId))}` : `${esc(accName(t.accountId))} · ${c ? c.name : ''}`;
-  return `<div class="row" data-id="${t.id}"><span class="dot">${isT ? '🔁' : c?.icon || '📦'}</span><span class="grow"><div class="t">${esc(t.description || (isT ? 'Transferencia propia' : c?.name || ''))}${t.status === 'review' ? '<span class="tag rev">revisar</span>' : ''}</div><small class="muted">${dateLabel(t.ts)} · ${sub}</small></span><span class="amt ${cls}">${sign}${money(t.amount, true)}</span></div>`;
+  return `<div class="row" data-id="${t.id}"><span class="dot">${isT ? '🔁' : c?.icon || '📦'}</span><span class="grow"><div class="t">${esc(t.description || (isT ? 'Transferencia propia' : c?.name || ''))}${t.status === 'review' ? '<span class="tag rev">revisar</span>' : ''}</div><small class="muted">${dateLabel(t.ts)} · ${sub}</small></span><span class="amt ${cls}">${sign}${moneyC(t.amount, curOf(t.accountId), true)}</span></div>`;
 }
 
 const mf = { q: '', type: 'all', status: '', accountId: '', categoryId: '', from: '', to: '', min: '', max: '', limit: 100, adv: false };
@@ -173,6 +180,7 @@ function form(params) {
   <label>Descripción</label><input id="desc" placeholder="Ej: YPF, Carrefour, sueldo…" value="${esc(t.description || '')}" autocomplete="off">
   <label id="l-acc">Cuenta</label><select id="acc">${accOpts(t.accountId)}</select>
   <div id="to-wrap"><label>Cuenta destino</label><select id="to">${accOpts(t.toAccountId || state.accounts.find((a) => a.id !== t.accountId)?.id)}</select></div>
+  <div id="toamt-wrap" hidden><label id="l-toamt">Monto que recibe</label><input id="toamt" inputmode="decimal" placeholder="0" autocomplete="off" value="${editing?.toAmount ? (editing.toAmount / 100).toString().replace('.', ',') : ''}"><small class="muted" id="toamt-hint"></small></div>
   <div id="cat-wrap"><label>Categoría <span id="hint" class="muted"></span></label><select id="cat"></select></div>
   <label>Método de pago</label><select id="method">${METHODS.map((m) => `<option ${m === t.method ? 'selected' : ''}>${m}</option>`).join('')}</select>
   <label>Fecha y hora</label><input type="datetime-local" id="ts" value="${toLocalInput(new Date(t.ts))}">
@@ -185,8 +193,22 @@ function form(params) {
     $('#l-acc').textContent = type === 'transfer' ? 'Cuenta origen' : 'Cuenta';
     const cur = $('#cat').value || t.categoryId;
     $('#cat').innerHTML = catOpts(cur);
+    syncCur();
+  };
+  // monedas: si las cuentas son de distinta moneda, se pide cuánto recibe la cuenta destino
+  let toTouched = !!editing?.toAmount;
+  const syncCur = () => {
+    const from = curOf($('#acc').value), to = curOf($('#to').value), cross = type === 'transfer' && from !== to, sym = (c) => (c === 'USD' ? 'US$' : '$');
+    $('#amount').placeholder = `${sym(from)} 0`; $('#toamt-wrap').hidden = !cross;
+    if (!cross) return;
+    $('#l-toamt').textContent = `Monto que recibe (${sym(to)})`;
+    const amt = E.parseMoney($('#amount').value) || 0, r = rate();
+    const sugg = r && amt ? (from === 'ARS' ? Math.round(amt / r) : Math.round(amt * r)) : 0;
+    $('#toamt-hint').textContent = r ? `Cotización cargada: ${money(Math.round(r * 100))} por dólar${sugg ? ` · sugerido ${moneyC(sugg, to, true)}` : ''}` : 'Cargá la cotización en Ajustes para que te sugiera el monto.';
+    if (!toTouched && sugg) $('#toamt').value = (sugg / 100).toString().replace('.', ',');
   };
   sync();
+  $('#acc').addEventListener('change', syncCur); $('#to').addEventListener('change', syncCur); $('#amount').addEventListener('input', syncCur); $('#toamt').addEventListener('input', () => { toTouched = true; });
   $('#cat').value = t.categoryId || $('#cat').value;
   if (!editing) $('#acc').onchange = () => { $('#method').value = acc($('#acc').value)?.type === 'cash' ? 'Efectivo' : 'Transferencia'; };
   let manualCat = !!editing;
@@ -207,9 +229,12 @@ function form(params) {
     const description = $('#desc').value.trim();
     const accountId = $('#acc').value, toAccountId = $('#to').value;
     if (type === 'transfer' && accountId === toAccountId) return toast('Elegí cuentas distintas');
+    const cross = type === 'transfer' && curOf(accountId) !== curOf(toAccountId);
+    const toAmount = cross ? E.parseMoney($('#toamt').value) : null;
+    if (cross && !(toAmount > 0)) return toast('Ingresá cuánto recibe la cuenta destino');
     const categoryId = type === 'transfer' ? null : $('#cat').value;
     const conf = type === 'transfer' || manualCat ? 1 : E.categorize({ description, type }, state.rules, state.settings).confidence;
-    const tx = { ...(editing || { id: DB.uid(), source: 'manual', createdAt: new Date().toISOString() }), type, amount, description, accountId, toAccountId: type === 'transfer' ? toAccountId : null, categoryId, method: $('#method').value, ts: fromLocalInput($('#ts').value), status: conf >= E.CONFIDENCE_THRESHOLD ? 'verified' : 'review' };
+    const tx = { ...(editing || { id: DB.uid(), source: 'manual', createdAt: new Date().toISOString() }), type, amount, description, accountId, toAccountId: type === 'transfer' ? toAccountId : null, toAmount: cross ? toAmount : null, categoryId, method: $('#method').value, ts: fromLocalInput($('#ts').value), status: conf >= E.CONFIDENCE_THRESHOLD ? 'verified' : 'review' };
     if (!editing) {
       const dups = E.findDuplicates(tx, state.txs);
       if (dups.length && !confirm(`⚠️ Parece duplicado de "${dups[0].description || 'otro movimiento'}" (${dateLabel(dups[0].ts)}). ¿Guardar igual?`)) return;
@@ -228,7 +253,7 @@ function form(params) {
 
 function cuentas() {
   const bal = E.balances(state.accounts, state.txs);
-  view.innerHTML = `<h1>Cuentas</h1><div class="card">${state.accounts.map((a) => `<div class="row" data-a="${a.id}"><span class="dot" style="background:${a.color}22">${ICON[a.type] || '📱'}</span><span class="grow">${esc(a.name)}${a.type === 'invest' ? '<span class="tag">inversión</span>' : ''}<br><small class="muted">Saldo inicial ${money(a.initialBalance, true)}</small></span><span class="amt">${money(bal[a.id], true)}</span></div>`).join('')}</div>
+  view.innerHTML = `<h1>Cuentas</h1><div class="card">${state.accounts.map((a) => `<div class="row" data-a="${a.id}"><span class="dot" style="background:${a.color}22">${ICON[a.type] || '📱'}</span><span class="grow">${esc(a.name)}${a.type === 'invest' ? '<span class="tag">inversión</span>' : ''}<br><small class="muted">Saldo inicial ${moneyC(a.initialBalance, S.currencyOf(a), true)}${S.currencyOf(a) === 'USD' ? ' · dólares' : ''}</small></span><span class="amt">${moneyC(bal[a.id], S.currencyOf(a), true)}</span></div>`).join('')}</div>
   <button id="add" style="width:100%">＋ Agregar cuenta o fuente de dinero</button>
   <p class="muted"><small>Tocá una cuenta para editarla, cambiar su saldo inicial (lo que tenías antes de usar la app) u ocultarla. Las cuentas de inversión no cuentan como dinero para gastar.</small></p>`;
   $('#add').onclick = () => (location.hash = '#/cuenta-form');
@@ -238,11 +263,12 @@ function cuentaForm(params) {
   const a = state.accounts.find((x) => x.id === params.get('id')), v = a || { name: '', type: 'wallet', initialBalance: 0, color: '#6b7280' };
   view.innerHTML = `<h1>${a ? 'Editar cuenta' : 'Nueva cuenta'}</h1><form id="f"><label>Nombre</label><input id="name" required value="${esc(v.name)}">
   <label>Tipo</label><select id="type">${[['wallet', '📱 Billetera virtual'], ['bank', '🏦 Cuenta bancaria'], ['cash', '💵 Efectivo'], ['invest', '📈 Inversión (no es dinero para gastar)']].map(([k, l]) => `<option value="${k}" ${k === v.type ? 'selected' : ''}>${l}</option>`).join('')}</select>
-  <label>Saldo inicial en pesos (lo que tenés hoy)</label><input id="init" inputmode="decimal" value="${(v.initialBalance / 100).toString().replace('.', ',')}">
+  <label>Moneda</label><select id="cur" ${a && state.txs.some((t) => t.accountId === a.id || t.toAccountId === a.id) ? 'disabled' : ''}><option value="ARS">🇦🇷 Pesos</option><option value="USD" ${S.currencyOf(v) === 'USD' ? 'selected' : ''}>🇺🇸 Dólares</option></select>
+  <label id="l-init">Saldo inicial (lo que tenés hoy)</label><input id="init" inputmode="decimal" value="${(v.initialBalance / 100).toString().replace('.', ',')}">
   <div style="display:flex;gap:10px;margin-top:20px"><button style="flex:1">Guardar</button>${a ? '<button type="button" class="sec" id="arch">Ocultar</button>' : ''}</div></form>`;
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
-    await DB.put('accounts', { ...(a || { id: DB.uid(), archived: false }), color: v.color, name: $('#name').value.trim(), type: $('#type').value, initialBalance: E.parseMoney($('#init').value || '0') || 0 });
+    await DB.put('accounts', { ...(a || { id: DB.uid(), archived: false }), color: v.color, name: $('#name').value.trim(), type: $('#type').value, currency: $('#cur').value, initialBalance: E.parseMoney($('#init').value || '0') || 0 });
     await refresh(); location.hash = '#/cuentas'; toast('Cuenta guardada ✔');
   };
   const ar = $('#arch'); if (ar) ar.onclick = async () => { if (confirm(`¿Ocultar "${a.name}"? No se borran sus movimientos, pero deja de sumar al total.`)) { await DB.put('accounts', { ...a, archived: true }); await refresh(); location.hash = '#/cuentas'; } };
@@ -258,6 +284,11 @@ async function ajustes() {
   <h2>Detección de sueldo</h2><div class="card"><label style="margin-top:0">Nombres de tus empleadores (separados por coma)</label><input id="emp" placeholder="Ej: Acme S.A., Empresa XYZ" value="${esc(state.settings.employers.join(', '))}"><p class="muted"><small>Una transferencia recibida con ese nombre se clasifica como sueldo.</small></p></div>
   <h2>Frases que significan ingreso</h2><div class="card"><input id="incwords" placeholder="Ej: te hicieron una transferencia, acreditamos" value="${esc((state.settings.incomeWords || []).join(', '))}"><p class="muted"><small>Ya reconoce \"te envió dinero\", \"ingresó dinero a tu cuenta\", \"transferencia recibida\" y \"cobraste tu sueldo\". Acá sumás las tuyas (separadas por coma): si el comprobante las contiene, se carga como ingreso (positivo).</small></p></div>
   <h2>Tu nombre en los comprobantes</h2><div class="card"><input id="mynames" placeholder="Ej: Juan Pérez" value="${esc((state.settings.myNames || []).join(', '))}"><p class="muted"><small>Sirve para saber si una transferencia entró o salió. Se aprende solo de tus comprobantes; podés corregirlo acá (separá con coma).</small></p></div>
+  <h2>Cotización del dólar</h2><div class="card"><label style="margin-top:0">Pesos por dólar</label><input id="usd" inputmode="decimal" placeholder="Ej: 1450" value="${state.settings.usdRate ? String(state.settings.usdRate).replace('.', ',') : ''}">
+  <div class="grid" style="margin-top:10px"><div><label style="margin-top:0">Tipo de dólar</label><select id="usdsrc">${[['bolsa', 'MEP'], ['blue', 'Blue'], ['oficial', 'Oficial'], ['contadoconliqui', 'CCL'], ['tarjeta', 'Tarjeta']].map(([k, l]) => `<option value="${k}" ${(state.settings.usdRateInfo?.casa || 'bolsa') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+  <div><label style="margin-top:0">Valuar al precio de</label><select id="usdside"><option value="compra" ${(state.settings.usdRateInfo?.side || 'compra') === 'compra' ? 'selected' : ''}>Compra</option><option value="venta" ${state.settings.usdRateInfo?.side === 'venta' ? 'selected' : ''}>Venta</option></select></div></div>
+  <button class="sec" id="usdfetch" style="width:100%;margin-top:12px">🔄 Actualizar desde internet</button>
+  <p class="muted"><small id="usdinfo">${state.settings.usdRateInfo?.at ? `Última actualización: ${dateLabel(state.settings.usdRateInfo.at)} (${state.settings.usdRateInfo.label || 'manual'})` : 'Se usa para sumar tus cuentas en dólares al total. También podés cargarla a mano.'}</small></p></div>
   <h2>Mis datos (privados, solo en este dispositivo)</h2><div class="card" style="display:grid;gap:10px">
   <button class="sec" id="csv">Exportar movimientos (CSV)</button><button class="sec" id="json">Copia de seguridad completa (JSON)</button>
   <button class="sec" id="imp">Restaurar copia de seguridad</button><input type="file" id="file" accept=".json" hidden></div>
@@ -267,6 +298,20 @@ async function ajustes() {
   $('#emp').onchange = async (e) => { await DB.setSetting('employers', e.target.value.split(',').map((s) => s.trim()).filter(Boolean)); await load(); toast('Guardado'); };
   $('#incwords').onchange = async (e) => { await DB.setSetting('incomeWords', e.target.value.split(',').map((x) => x.trim()).filter(Boolean)); await load(); toast('Guardado'); };
   $('#mynames').onchange = async (e) => { await DB.setSetting('myNames', e.target.value.split(',').map((x) => x.trim()).filter(Boolean)); await load(); toast('Guardado'); };
+  const saveRate = async (value, info) => { await DB.setSetting('usdRate', value); await DB.setSetting('usdRateInfo', info); await load(); };
+  $('#usd').onchange = async (e) => {
+    const v = parseFloat(String(e.target.value).split('.').join('').replace(',', '.'));
+    await saveRate(v > 0 ? v : 0, v > 0 ? { casa: $('#usdsrc').value, side: $('#usdside').value, at: new Date().toISOString(), label: 'manual' } : null); toast('Cotización guardada');
+  };
+  $('#usdfetch').onclick = async () => {
+    try {
+      const r = await fetch('https://dolarapi.com/v1/dolares'); if (!r.ok) throw new Error('http ' + r.status);
+      const casa = $('#usdsrc').value, side = $('#usdside').value, d = (await r.json()).find((x) => x.casa === casa);
+      if (!d || !(d[side] > 0)) throw new Error('sin dato');
+      await saveRate(d[side], { casa, side, at: new Date().toISOString(), label: d.nombre || casa });
+      $('#usd').value = String(d[side]).replace('.', ','); $('#usdinfo').textContent = `Actualizado: ${d.nombre || casa} ${side} $${d[side]}`; toast('Cotización actualizada ✔');
+    } catch { toast('No pude actualizarla (¿sin conexión?). Cargala a mano.'); }
+  };
   $('#csv').onclick = () => {
     const rows = [['fecha', 'tipo', 'importe', 'cuenta', 'cuenta_destino', 'categoria', 'descripcion', 'metodo', 'estado', 'fuente']];
     state.txs.forEach((t) => rows.push([t.ts, t.type, (t.amount / 100).toFixed(2), accName(t.accountId), t.toAccountId ? accName(t.toAccountId) : '', E.catById(t.categoryId)?.name || '', t.description, t.method, t.status, t.source]));

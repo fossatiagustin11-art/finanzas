@@ -20,9 +20,9 @@ const back = (h, label = 'Más') => `<div style="margin:-4px 0 8px"><button clas
 export function derive() {
   const { state } = ctx, today = todayStr(), ym = today.slice(0, 7);
   const budgets = state.settings.budgets || {};
-  const recurring = I.detectRecurring(state.txs, today, 'expense');
-  const recurringIncome = I.detectRecurring(state.txs, today, 'income');
-  const bs = I.budgetStatus(state.txs, budgets, ym, today);
+  const recurring = I.detectRecurring(state.txsA, today, 'expense');
+  const recurringIncome = I.detectRecurring(state.txsA, today, 'income');
+  const bs = I.budgetStatus(state.txsA, budgets, ym, today);
   return { today, ym, budgets, recurring, recurringIncome, bs };
 }
 
@@ -50,8 +50,8 @@ function gauge(score) {
 export function homeCards(total) {
   const { state } = ctx, { today, ym, recurring, recurringIncome, bs } = derive();
   let h = '';
-  const fc = I.forecastEndOfMonth(total, state.txs, state.debts, today, recurring, recurringIncome);
-  if (state.txs.length >= 5) {
+  const fc = I.forecastEndOfMonth(total, state.txsA, state.debts, today, recurring, recurringIncome);
+  if (state.txsA.length >= 5) {
     h += `<h2>Cómo cerrás el mes</h2><div class="card"><div class="row" style="border:0;padding-top:0"><span class="grow"><small class="muted">Proyección a fin de ${monthLabel(ym)}</small><div class="big ${fc.projected < 0 ? 'exp' : ''}">${money(fc.projected)}</div></span></div>
     <small class="muted">${fc.daysLeft} días restantes · gasto diario estimado ${money(fc.variablePerDay)}${fc.duesPay + fc.fixedPay ? ` · pagos fijos y cuotas ${money(fc.duesPay + fc.fixedPay)}` : ''}${fc.duesIn + fc.incomeIn ? ` · cobros esperados ${money(fc.duesIn + fc.incomeIn)}` : ''}</small></div>`;
   }
@@ -59,11 +59,11 @@ export function homeCards(total) {
   if (bs.length) {
     h += `<h2>Presupuestos</h2><div class="card">${(bad.length ? bad : bs).slice(0, 3).map(budgetRow).join('')}<div style="margin-top:8px"><button class="sec sm" data-go="#/presupuestos">Ver todos</button></div></div>`;
   }
-  const hs = I.healthScore({ txs: state.txs, ym, liquid: liquidTotal(), debtDue: dueTotal(today), budgets: bs });
+  const hs = I.healthScore({ txs: state.txsA, ym, liquid: liquidTotal(), debtDue: dueTotal(today), budgets: bs });
   if (hs.score !== null) h += `<h2>Salud financiera</h2><div class="card" data-go="#/salud" style="display:flex;align-items:center;gap:12px;cursor:pointer"><div>${gauge(hs.score)}</div><div class="grow"><b style="text-transform:capitalize">${hs.level}</b><br><small class="muted">${(() => { const w = hs.parts.filter((p) => p.score !== null).sort((a, b) => a.score - b.score)[0]; return w ? `Para mejorar: ${w.tip}` : ''; })()}</small></div><span class="muted">›</span></div>`;
   return h;
 }
-const liquidTotal = () => { const { state } = ctx; const b = E.balances(state.accounts, state.txs); return state.accounts.filter((a) => a.type !== 'invest').reduce((s, a) => s + (b[a.id] || 0), 0); };
+const liquidTotal = () => { const { state } = ctx; const b = E.balances(state.accounts, state.txs); return I.totalArs(state.accounts.filter((a) => a.type !== 'invest'), b, state.settings.usdRate || 0); };
 const dueTotal = (today) => E.upcomingDues(ctx.state.debts.filter((d) => !d.closed), today, 30).filter((d) => d.direction === 'pay').reduce((s, d) => s + d.amount, 0);
 
 function budgetRow(b) {
@@ -91,7 +91,7 @@ export function presupuestosForm() {
   <form id="f"><div class="card">${cats.map((c) => `<div class="row"><span class="dot">${c.icon}</span><span class="grow">${c.name}</span><input id="b_${c.id}" inputmode="decimal" placeholder="$ sin límite" style="width:130px;text-align:right" value="${cur[c.id] ? cur[c.id] / 100 : ''}"></div>`).join('')}</div><button style="width:100%">Guardar</button></form>`;
   $('#back').onclick = () => go('#/presupuestos');
   $('#sug').onclick = () => {
-    const s = I.suggestBudgets(state.txs, ym);
+    const s = I.suggestBudgets(state.txsA, ym);
     if (!Object.keys(s).length) return ctx.toast('Necesito al menos 2 meses de gastos para sugerir');
     for (const c of cats) if (s[c.id]) $(`#b_${c.id}`).value = s[c.id] / 100;
     ctx.toast('Revisá y ajustá los límites antes de guardar');
@@ -129,9 +129,9 @@ export function informes(params) {
   const ym = params.get('m') || repYM || nowYm; repYM = ym;
   const prevYm = E.lastMonths(ym, 2)[0];
   const nextYm = (() => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7); })();
-  const sum = E.monthSummary(state.txs, ym), shares = I.categoryShares(state.txs, ym), cmp = I.compareMonths(state.txs, ym);
-  const rate = I.savingsRate(sum), merchants = I.topMerchants(state.txs, ym, 5);
-  const months12 = E.lastMonths(nowYm, 12), nw = I.netWorthSeries(state.accounts, state.txs, months12);
+  const sum = E.monthSummary(state.txsA, ym), shares = I.categoryShares(state.txsA, ym), cmp = I.compareMonths(state.txsA, ym);
+  const rate = I.savingsRate(sum), merchants = I.topMerchants(state.txsA, ym, 5);
+  const months12 = E.lastMonths(nowYm, 12), nw = I.netWorthSeries(state.accounts, state.txs, months12, state.settings.usdRate || 0);
   const arrow = (v, goodDown) => v === null || Math.abs(v) < 0.005 ? '' : `<span class="${(v > 0) === goodDown ? 'exp' : 'inc'}">${v > 0 ? '▲' : '▼'} ${pct(Math.abs(v))}</span>`;
   view.innerHTML = `${back()}<h1>Informes</h1>
   <div class="card" style="display:flex;align-items:center;justify-content:space-between"><button class="sec sm" id="prev">‹</button><b style="text-transform:capitalize">${monthLabel(ym)}</b><button class="sec sm" id="next" ${ym >= nowYm ? 'disabled' : ''}>›</button></div>
@@ -149,7 +149,7 @@ export function informes(params) {
 // ---------- Salud financiera ----------
 export function salud() {
   const { view, state } = ctx, { today, ym, bs } = derive();
-  const hs = I.healthScore({ txs: state.txs, ym, liquid: liquidTotal(), debtDue: dueTotal(today), budgets: bs });
+  const hs = I.healthScore({ txs: state.txsA, ym, liquid: liquidTotal(), debtDue: dueTotal(today), budgets: bs });
   view.innerHTML = `${back()}<h1>Salud financiera</h1>
   <div class="card" style="text-align:center">${gauge(hs.score)}<div style="font-size:20px;font-weight:700;text-transform:capitalize">${hs.level}</div><small class="muted">${hs.score === null ? 'Cargá unos meses de ingresos y gastos para calcularlo' : `Basado en tus últimos ${hs.monthsUsed} mes${hs.monthsUsed > 1 ? 'es' : ''} de movimientos`}</small></div>
   ${hs.parts.map((p) => `<div class="card"><div style="display:flex;justify-content:space-between"><b>${p.label}</b><span class="amt">${p.score === null ? 'sin datos' : `${p.score}/100`}</span></div>

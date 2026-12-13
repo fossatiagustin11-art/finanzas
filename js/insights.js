@@ -8,6 +8,18 @@ const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) =>
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const day = (iso) => iso.slice(0, 10);
 
+// ---------- Monedas (pesos y dólares) ----------
+export const currencyOf = (a) => a?.currency || 'ARS';
+/** Pasa centavos de una cuenta a pesos. rate = pesos por dólar. */
+export const toArs = (cents, currency, rate) => (currency === 'USD' ? Math.round(cents * (rate > 0 ? rate : 0)) : cents);
+/** Copia de los movimientos con el importe en pesos (para totales, informes y presupuestos). Guarda el original en `native`. */
+export function convertTxs(txs, accounts, rate) {
+  const cur = Object.fromEntries(accounts.map((a) => [a.id, currencyOf(a)]));
+  return txs.map((t) => (cur[t.accountId] === 'USD' ? { ...t, amount: toArs(t.amount, 'USD', rate), native: t.amount } : t));
+}
+/** Suma de saldos de varias cuentas expresada en pesos. */
+export function totalArs(accounts, bal, rate) { return sum(accounts.map((a) => toArs(bal[a.id] || 0, currencyOf(a), rate))); }
+
 // ---------- Presupuestos ----------
 /**
  * Estado de cada presupuesto mensual por categoría.
@@ -107,7 +119,7 @@ export function compareMonths(txs, ym) {
 /** Tasa de ahorro = (ingresos − gastos) / ingresos. null si no hay ingresos. */
 export const savingsRate = (s) => (s.income > 0 ? (s.income - s.expense) / s.income : null);
 /** Patrimonio al cierre de cada mes (todas las cuentas). */
-export function netWorthSeries(accounts, txs, months) {
+export function netWorthSeries(accounts, txs, months, rate = 0) {
   return months.map((ym) => {
     const b = Object.fromEntries(accounts.map((a) => [a.id, a.initialBalance || 0]));
     for (const t of txs) {
@@ -116,7 +128,7 @@ export function netWorthSeries(accounts, txs, months) {
       else if (t.type === 'expense' && t.accountId in b) b[t.accountId] -= t.amount;
       else if (t.type === 'transfer') { if (t.accountId in b) b[t.accountId] -= t.amount; if (t.toAccountId in b) b[t.toAccountId] += (t.toAmount ?? t.amount); }
     }
-    return { ym, total: sum(Object.values(b)) };
+    return { ym, total: sum(accounts.map((a) => toArs(b[a.id], currencyOf(a), rate))) };
   });
 }
 /** Comercios/conceptos donde más gastaste en el mes. */

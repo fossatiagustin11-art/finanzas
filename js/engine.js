@@ -149,7 +149,7 @@ export function balances(accounts, txs) {
     else if (t.type === 'expense' && t.accountId in b) b[t.accountId] -= t.amount;
     else if (t.type === 'transfer') {
       if (t.accountId in b) b[t.accountId] -= t.amount;
-      if (t.toAccountId in b) b[t.toAccountId] += t.amount;
+      if (t.toAccountId in b) b[t.toAccountId] += (t.toAmount ?? t.amount); // toAmount: lo recibido si la otra cuenta es de otra moneda
     }
   }
   return b;
