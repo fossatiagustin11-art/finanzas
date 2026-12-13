@@ -43,3 +43,10 @@ nav a.fab i{background:var(--accent);color:#fff;width:50px;height:50px;line-heig
 .pip{position:absolute;left:50%;bottom:2px;width:6px;height:6px;margin-left:-3px;border-radius:50%}.pip.exp{background:var(--exp)}.pip.inc{background:var(--inc)}.cal.today .pip{outline:1px solid #fff}
 .stack{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:10px 0 8px}.stack i{display:block}
 button:disabled{opacity:.4}
+
+#lock{position:fixed;inset:0;z-index:1000;background:var(--bg);display:grid;place-items:center;padding:24px}
+.lockbox{width:min(320px,100%);text-align:center}.lk-ico{font-size:44px}.lk-msg{color:var(--muted);min-height:22px;font-size:14px}
+.lk-dots{display:flex;justify-content:center;gap:14px;margin:22px 0 26px}.lk-dots i{width:14px;height:14px;border-radius:50%;border:2px solid var(--muted)}.lk-dots i.on{background:var(--accent);border-color:var(--accent)}
+.lk-pad{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.lk-pad button{height:64px;border-radius:50%;font-size:26px;font-weight:500;background:var(--card);color:var(--text);box-shadow:var(--shadow)}.lk-pad button.ghost{background:transparent;box-shadow:none}
+.lockbox.shake{animation:shake .35s}@keyframes shake{20%{transform:translateX(-10px)}40%{transform:translateX(10px)}60%{transform:translateX(-6px)}80%{transform:translateX(6px)}}
+body.locked main,body.locked nav#tabs{visibility:hidden}

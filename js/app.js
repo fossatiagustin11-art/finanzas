@@ -4,6 +4,7 @@ import * as M from './modules.js';
 import * as I from './importer.js';
 import * as F from './features.js';
 import * as S from './insights.js';
+import * as SEC from './secure.js';
 import { VERSION } from './version.js';
 import { money, moneyC, esc, monthLabel, dateLabel, toLocalInput, fromLocalInput } from './format.js';
 
@@ -26,6 +27,7 @@ async function load() {
   state.settings.myNames = await DB.getSetting('myNames', []);
   state.settings.incomeWords = await DB.getSetting('incomeWords', []);
   state.settings.budgets = await DB.getSetting('budgets', {});
+  state.settings.lastBackup = await DB.getSetting('lastBackup', null);
   state.settings.usdRate = await DB.getSetting('usdRate', 0);
   state.settings.usdRateInfo = await DB.getSetting('usdRateInfo', null);
   state.txsA = S.convertTxs(state.txs, state.allAccounts, state.settings.usdRate); // importes en pesos, para totales e informes
@@ -76,6 +78,8 @@ function home() {
   let h = `<h1>Hola 👋</h1>
   <div class="card hero"><small>Dinero total disponible</small><div class="big" id="total">${money(total)}</div><small>${invested ? `Más ${money(invested)} invertidos · ` : ''}${monthLabel(ym)}</small></div>`;
   h += `<div style="display:flex;gap:10px;margin:12px 0"><button class="sec" style="flex:1" data-go="#/pegar">📋 Pegar del Atajo</button><button class="sec" style="flex:1" data-go="#/escanear">📷 Escanear</button></div>`;
+  const bdays = state.settings.lastBackup ? E.daysBetween(state.settings.lastBackup.slice(0, 10), todayS) : null;
+  if (state.txs.length >= 15 && (bdays === null || bdays > 30)) h += `<div class="banner"><span>💾 ${bdays === null ? 'Todavía no hiciste una copia de seguridad.' : `Tu última copia fue hace ${bdays} días.`}</span><button class="sm" data-go="#/ajustes">Hacer copia</button></div>`;
   if (hasUsd() && !rate()) h += `<div class="banner alert"><span>💵 Tenés cuentas en dólares: cargá la cotización para sumarlas a tu total.</span><button class="sm" data-go="#/ajustes">Cargar</button></div>`;
   urgent.slice(0, 3).forEach((d) => { h += `<div class="banner alert"><span>⏰ ${d.overdue ? 'Atrasado' : d.inDays === 0 ? 'Vence hoy' : `Vence en ${d.inDays} d`}: ${esc(d.name)} · ${money(d.amount)}</span><button class="sm" data-go="#/deuda?id=${d.debtId}">Ver</button></div>`; });
   if (review) h += `<div class="banner"><span>❓ ${review} movimiento${review > 1 ? 's' : ''} sin categoría clara</span><button class="sm" data-go="#/movimientos?f=review">Revisar</button></div>`;
@@ -289,11 +293,30 @@ async function ajustes() {
   <div><label style="margin-top:0">Valuar al precio de</label><select id="usdside"><option value="compra" ${(state.settings.usdRateInfo?.side || 'compra') === 'compra' ? 'selected' : ''}>Compra</option><option value="venta" ${state.settings.usdRateInfo?.side === 'venta' ? 'selected' : ''}>Venta</option></select></div></div>
   <button class="sec" id="usdfetch" style="width:100%;margin-top:12px">🔄 Actualizar desde internet</button>
   <p class="muted"><small id="usdinfo">${state.settings.usdRateInfo?.at ? `Última actualización: ${dateLabel(state.settings.usdRateInfo.at)} (${state.settings.usdRateInfo.label || 'manual'})` : 'Se usa para sumar tus cuentas en dólares al total. También podés cargarla a mano.'}</small></p></div>
+  <h2>Seguridad</h2><div class="card" id="seccard"></div>
   <h2>Mis datos (privados, solo en este dispositivo)</h2><div class="card" style="display:grid;gap:10px">
-  <button class="sec" id="csv">Exportar movimientos (CSV)</button><button class="sec" id="json">Copia de seguridad completa (JSON)</button>
-  <button class="sec" id="imp">Restaurar copia de seguridad</button><input type="file" id="file" accept=".json" hidden></div>
+  <button class="sec" id="csv">Exportar movimientos (CSV)</button><button class="sec" id="json">Copia de seguridad completa (JSON)</button><button class="sec" id="encjson">🔐 Copia cifrada con contraseña</button>
+  <button class="sec" id="imp">Restaurar copia de seguridad</button><input type="file" id="file" accept=".json,.finanzas,application/json" hidden></div>
   <p class="muted"><small>Hacé una copia de seguridad cada tanto y guardala en Archivos › iCloud Drive. Las reglas aprendidas: ${state.rules.length}.</small></p>
   <p class="muted" style="text-align:center"><small>Versión de la app: <b>${VERSION}</b></small></p>`;
+  const renderSec = async () => {
+    const rec = await DB.getSetting('pin', null), after = await DB.getSetting('lockAfter', 60), box = $('#seccard');
+    box.innerHTML = rec ? `<div class="row" style="border:0"><span class="grow">🔒 PIN activo</span><button class="sec sm" id="pinchg">Cambiar</button> <button class="danger sm" id="pinoff">Quitar</button></div>
+      <label>Bloquear la app</label><select id="lockafter"><option value="0">Apenas salgo de la app</option><option value="60">Después de 1 minuto</option><option value="300">Después de 5 minutos</option></select>`
+      : `<label style="margin-top:0">PIN para abrir la app (4 a 8 dígitos)</label><input id="pin1" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="PIN"><input id="pin2" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="Repetir PIN" style="margin-top:8px"><button id="pinon" style="width:100%;margin-top:12px">Activar PIN</button>`;
+    box.insertAdjacentHTML('beforeend', '<p class="muted"><small>El PIN impide que otra persona abra la app en este dispositivo. No cifra los datos guardados: para protegerlos fuera del teléfono usá la copia cifrada.</small></p>');
+    const setPin = async (pin1, pin2) => {
+      if (!SEC.validPin(pin1)) return toast('El PIN debe tener entre 4 y 8 números');
+      if (pin1 !== pin2) return toast('Los PIN no coinciden');
+      await DB.setSetting('pin', { ...(await SEC.hashPin(pin1)), len: pin1.length }); toast('PIN activado 🔒'); renderSec();
+    };
+    if (rec) {
+      $('#lockafter').value = String(after); $('#lockafter').onchange = async (e) => { await DB.setSetting('lockAfter', Number(e.target.value)); await loadLock(); };
+      $('#pinoff').onclick = async () => { const cur = prompt('Ingresá tu PIN actual para quitarlo'); if (cur === null) return; if (await SEC.verifyPin(cur, rec)) { await DB.setSetting('pin', null); toast('PIN desactivado'); renderSec(); } else toast('PIN incorrecto'); };
+      $('#pinchg').onclick = async () => { const cur = prompt('PIN actual'); if (cur === null) return; if (!(await SEC.verifyPin(cur, rec))) return toast('PIN incorrecto'); const n1 = prompt('Nuevo PIN (4 a 8 números)'); if (n1 === null) return; const n2 = prompt('Repetí el nuevo PIN'); await setPin(n1, n2); };
+    } else $('#pinon').onclick = () => setPin($('#pin1').value, $('#pin2').value);
+  };
+  renderSec();
   $('#theme').value = theme; $('#theme').onchange = async (e) => { await DB.setSetting('theme', e.target.value); applyTheme(e.target.value); };
   $('#emp').onchange = async (e) => { await DB.setSetting('employers', e.target.value.split(',').map((s) => s.trim()).filter(Boolean)); await load(); toast('Guardado'); };
   $('#incwords').onchange = async (e) => { await DB.setSetting('incomeWords', e.target.value.split(',').map((x) => x.trim()).filter(Boolean)); await load(); toast('Guardado'); };
@@ -317,13 +340,58 @@ async function ajustes() {
     state.txs.forEach((t) => rows.push([t.ts, t.type, (t.amount / 100).toFixed(2), accName(t.accountId), t.toAccountId ? accName(t.toAccountId) : '', E.catById(t.categoryId)?.name || '', t.description, t.method, t.status, t.source]));
     download(`movimientos-${toLocalInput().slice(0, 10)}.csv`, '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
   };
-  $('#json').onclick = async () => download(`respaldo-finanzas-${toLocalInput().slice(0, 10)}.json`, JSON.stringify(await DB.exportAll(), null, 1), 'application/json');
-  $('#imp').onclick = () => $('#file').click();
-  $('#file').onchange = async (e) => {
-    try { if (!confirm('Esto reemplaza todos tus datos actuales. ¿Continuar?')) return; await DB.importAll(JSON.parse(await e.target.files[0].text())); await refresh(); toast('Copia restaurada ✔'); }
+  const markBackup = async () => { await DB.setSetting('lastBackup', new Date().toISOString()); await load(); };
+  $('#json').onclick = async () => { download(`respaldo-finanzas-${toLocalInput().slice(0, 10)}.json`, JSON.stringify(await DB.exportAll(), null, 1), 'application/json'); await markBackup(); toast('Copia guardada ✔'); };
+  $('#encjson').onclick = async () => {
+    const a = prompt('Elegí una contraseña para la copia (mínimo 6 caracteres).\nSi la olvidás NO se puede recuperar.'); if (a === null) return;
+    if (a.length < 6) return toast('La contraseña debe tener al menos 6 caracteres');
+    if (prompt('Repetí la contraseña') !== a) return toast('Las contraseñas no coinciden');
+    try { download(`respaldo-finanzas-${toLocalInput().slice(0, 10)}.finanzas`, JSON.stringify(await SEC.encryptBackup(await DB.exportAll(), a)), 'application/json'); await markBackup(); toast('Copia cifrada guardada 🔐'); }
     catch (err) { toast('Error: ' + err.message); }
   };
+  $('#imp').onclick = () => $('#file').click();
+  $('#file').onchange = async (e) => {
+    const input = e.target;
+    try {
+      if (!confirm('Esto reemplaza todos tus datos actuales. ¿Continuar?')) return;
+      let data = JSON.parse(await e.target.files[0].text());
+      if (SEC.isEncrypted(data)) { const pw = prompt('Esta copia está cifrada. Ingresá la contraseña:'); if (pw === null) return; data = await SEC.decryptBackup(data, pw); }
+      await DB.importAll(data); await refresh(); toast('Copia restaurada ✔');
+    }
+    catch (err) { toast('Error: ' + err.message); } finally { input.value = ''; } // permite reintentar con el mismo archivo
+  };
 }
+
+
+// ---------- bloqueo con PIN ----------
+let lockRec = null, lockAfter = 60, hiddenAt = 0, fails = 0, lockedUntil = 0;
+async function loadLock() { lockRec = await DB.getSetting('pin', null); lockAfter = await DB.getSetting('lockAfter', 60); }
+function showLock() {
+  if (!lockRec) return;
+  let el = $('#lock');
+  if (!el) { el = document.createElement('div'); el.id = 'lock'; document.body.append(el); }
+  let pin = '';
+  const len = lockRec.len || 4;
+  const draw = (msg = '') => {
+    el.innerHTML = `<div class="lockbox"><div class="lk-ico">🔒</div><h2 style="margin:6px 0 2px;text-transform:none;letter-spacing:0;font-size:20px;color:var(--text)">Finanzas</h2><div class="lk-msg" id="lkmsg">${msg || 'Ingresá tu PIN'}</div>
+    <div class="lk-dots">${Array.from({ length: len }, (_, i) => `<i class="${i < pin.length ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="lk-pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map((k) => `<button class="${k === '' ? 'ghost' : ''}" data-k="${k}" ${k === '' ? 'disabled' : ''} aria-label="${k === '⌫' ? 'Borrar' : k}">${k}</button>`).join('')}</div></div>`;
+    el.querySelectorAll('[data-k]').forEach((b) => b.onclick = async () => {
+      if (Date.now() < lockedUntil) return draw(`Esperá ${Math.ceil((lockedUntil - Date.now()) / 1000)} s`);
+      const k = b.dataset.k; if (k === '⌫') pin = pin.slice(0, -1); else if (pin.length < len) pin += k;
+      if (pin.length < len) return draw();
+      if (await SEC.verifyPin(pin, lockRec)) { el.remove(); document.body.classList.remove('locked'); fails = 0; return; }
+      fails++; pin = '';
+      if (fails >= 5) { lockedUntil = Date.now() + 30000 * Math.min(8, fails - 4); draw('Demasiados intentos. Esperá un momento.'); } else draw(`PIN incorrecto (${5 - fails} intento${5 - fails > 1 ? 's' : ''})`);
+      el.querySelector('.lockbox').classList.add('shake');
+    });
+  };
+  document.body.classList.add('locked'); draw();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+  else if (lockRec && hiddenAt && (Date.now() - hiddenAt) / 1000 >= lockAfter && !$('#lock')) showLock();
+});
 
 // ---------- router ----------
 async function route() {
@@ -337,15 +405,16 @@ async function route() {
   fn(params);
   scrollTo(0, 0);
 }
-async function refresh() { await load(); await route(); }
+async function refresh() { await load(); await loadLock(); await route(); }
 window.addEventListener('hashchange', route);
 
 (async () => {
   M.init({ state, view, refresh, toast, accName }); I.init({ state, view, refresh, toast, accName }); F.init({ state, view, refresh, toast, accName });
   await DB.seedIfEmpty();
+  await loadLock(); showLock();
   applyTheme(await DB.getSetting('theme', 'auto'));
   await load(); await route();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.storage?.persist?.(); // pedir que iOS no borre los datos
-  window.__app = { state };
+  window.__app = { state, showLock, loadLock };
 })();
