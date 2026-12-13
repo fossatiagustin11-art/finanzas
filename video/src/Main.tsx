@@ -1,5 +1,6 @@
 import React from 'react';
 import timings from './timings.json';
+import durs from './durs.json';
 import {AbsoluteFill, Audio, staticFile, Sequence, interpolate, spring, useCurrentFrame, useVideoConfig, Easing} from 'remotion';
 
 const G = '#2ea36b', BG = '#0f1115', CARD = '#1a1d24', TXT = '#eef0f3', MUTED = '#8b93a1', RED = '#e5484d', AMB = '#f59e0b';
@@ -75,7 +76,7 @@ const scenes: S[] = [
   {dur: 120, caption: 'Lo único que necesitás saber de finanzas', hi: [2, 3, 4], tag: 'FINANZAS · LO ESENCIAL',
     body: ({p}) => <Card tag="FINANZAS · LO ESENCIAL" p={p}><Title t="5 reglas que cambian tu plata" s="Si solo recordás esto, ya vas por delante de la mayoría." />
       <div style={{marginTop: 60, display: 'flex', gap: 20}}>{[1, 2, 3, 4, 5].map(i => <div key={i} style={{flex: 1, height: 18, borderRadius: 9, background: G, opacity: fv(p, i * 0.12, i * 0.12 + 0.3)}} />)}</div></Card>},
-  {dur: 210, caption: '1. Pagate primero a vos', hi: [2, 3, 4], tag: 'REGLA 1 · AHORRO',
+  {dur: 270, caption: '1. Pagate primero a vos', hi: [2, 3, 4], tag: 'REGLA 1 · AHORRO',
     body: ({p}) => <Card tag="REGLA 1 · AHORRO" p={p}><Title t="Ahorrá apenas cobrás" s="No lo que sobra: lo primero. Una guía simple: 50 / 30 / 20." />
       <Bar label="Necesidades" pct={50} color="#4c8dff" v={fv(p, 0.2, 0.55)} />
       <Bar label="Gustos" pct={30} color={AMB} v={fv(p, 0.35, 0.7)} />
@@ -118,6 +119,8 @@ const scenes: S[] = [
         <div key={t} style={{fontSize: 56, fontWeight: 700, color: i === 2 ? G : TXT, marginTop: 40, opacity: fv(p, 0.2 + i * 0.2, 0.4 + i * 0.2), transform: `translateX(${(1 - fv(p, 0.2 + i * 0.2, 0.4 + i * 0.2)) * 60}px)`}}>✓ {t}</div>)}
       <div style={{fontSize: 30, color: MUTED, marginTop: 60}}>Contenido educativo, no es asesoramiento financiero.</div></Card>},
 ];
+
+scenes.forEach((s, i) => { s.dur = durs[i]; });
 
 export const TOTAL = scenes.reduce((a, s) => a + s.dur, 0);
 
